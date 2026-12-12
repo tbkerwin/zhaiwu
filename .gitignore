@@ -25,3 +25,6 @@ src-tauri/gen/
 server/data/
 server/deploy/*.zip
 server/deploy/_stage/
+
+# 种子数据（含个人真实账本，仅保留本地不入库）
+src-tauri/seed/seed-*.json
