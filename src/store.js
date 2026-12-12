@@ -44,6 +44,7 @@ function ensureV8Fields() {
   if (!s.server) s.server = { url: DEFAULT_SYNC_URL, username: '', token: '', boundUrl: '', lastSync: null, since: 0, settingsUpdatedAt: 0, autoSync: true }
   if (!s.server.url) s.server.url = DEFAULT_SYNC_URL
   if (typeof s.server.settingsUpdatedAt !== 'number') s.server.settingsUpdatedAt = 0
+  if (!Array.isArray(s.server.queue)) s.server.queue = []
   migrateFixedFeesToDeductions()
   migrateLoanPrincipals()
 }
@@ -113,7 +114,8 @@ export async function initStore() {
     ensureV8Fields()
   }
   hydrated = true
-  // S2：初始化同步行快照（水合后才开始追踪变更）；免注册模式，打开 App 自动登录并同步
+  // S2：恢复持久化的待同步队列（App 被杀前未推送完的变更不丢），再建行快照
+  syncQueue = (state.settings.server.queue || []).slice()
   rowSnapshot = snapshotTables()
   const srv = state.settings.server
   if (srv.autoSync !== false) {
@@ -132,13 +134,13 @@ watch(state, () => {
   if (!hydrated) return
   clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
+    // S2：比对行快照，把变更行加入待同步队列（先入队，随本次状态一起落盘）
+    queueDirtyRows()
     saveState(JSON.parse(JSON.stringify(state))).catch(err => {
       console.error('保存数据失败：', err)
     })
     // 设置变化后同步当日闹钟配置
     publishTodayAlarmConfig().catch(() => {})
-    // S2：比对行快照，把变更行加入待同步队列
-    queueDirtyRows()
     scheduleAutoSync()
   }, 500)
 }, { deep: true })
@@ -736,6 +738,15 @@ function tableRows(table) {
   return state[table]
 }
 
+/** 待同步队列持久化（内容变化才写入，避免触发 watcher 死循环） */
+function persistQueue() {
+  const srv = state.settings.server
+  const key = JSON.stringify(syncQueue)
+  if (JSON.stringify(srv.queue || []) !== key) {
+    srv.queue = JSON.parse(key)
+  }
+}
+
 /** settings 推送数据：剔除 server 连接信息（since/lastSync 不跨设备共享，token 各端自行登录） */
 function settingsData() {
   const { server, ...rest } = JSON.parse(JSON.stringify(state.settings))
@@ -792,6 +803,7 @@ function queueDirtyRows() {
       }
     }
   }
+  persistQueue()
 }
 
 /** 服务端 pull 行合并进本地 state（仅行覆盖，不触发联动扣款） */
@@ -813,7 +825,8 @@ function mergePulledRows(rows) {
     if (!arr) continue
     const idx = arr.findIndex(x => x && String(x.id) === String(r.id))
     if (r.deleted) {
-      if (idx >= 0) arr.splice(idx, 1)
+      // LWW：本地行比墓碑新（离线期间又修改过）时不删除，稍后推送复活该行
+      if (idx >= 0 && (arr[idx].updatedAt || 0) <= (r.updatedAt || 0)) arr.splice(idx, 1)
     } else if (!r.data || typeof r.data !== 'object') {
       continue
     } else if (idx < 0) {
@@ -822,6 +835,35 @@ function mergePulledRows(rows) {
       arr[idx] = { ...r.data }
     }
   }
+}
+
+/**
+ * 自动记账去重：双设备同月各自触发同一规则（工资/自动扣款）会生成
+ * autoSource 相同但 id 不同的两条账目，pull 合并后按 autoSource+月份
+ * 保留最早一条，多余的推墓碑。在每次 pull 合并后、快照刷新前调用。
+ */
+function dedupeAutoEntries() {
+  const arr = state.ledger.entries
+  const seen = new Set()
+  const removed = []
+  const sorted = [...arr].sort((a, b) =>
+    String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+  )
+  for (const e of sorted) {
+    if (!e || !e.autoSource) continue
+    const key = `${e.autoSource}:${String(e.date || '').slice(0, 7)}`
+    if (seen.has(key)) removed.push(e)
+    else seen.add(key)
+  }
+  if (removed.length === 0) return
+  const now = Date.now()
+  for (const e of removed) {
+    const idx = arr.findIndex(x => x && x.id === e.id)
+    if (idx >= 0) arr.splice(idx, 1)
+    syncQueue.push({ table: 'ledger_entries', id: String(e.id), data: null, updatedAt: now, deleted: true })
+  }
+  persistQueue()
+  console.warn(`自动记账去重：移除 ${removed.length} 条重复账目`)
 }
 
 /** 立即同步：推送本地变更 + 拉取远端变更（手动按钮与自动同步共用） */
@@ -836,15 +878,31 @@ export async function syncNow() {
   try {
     if (!srv.lastSync) {
       // 首次同步：先只拉取，让服务器数据水合本地（全新安装的本地默认数据
-      // 时间戳较新，直接推送会把服务器数据覆盖成默认值），再对比出真实本地
-      // 增量（本地有而服务器没有的行）推送
+      // 时间戳较新，直接推送会把服务器数据覆盖成默认值）；再推送
+      // ① 队列中的真实本地增量 ② 本地比服务器新的行（离线修改后未推送过的）
       const pullRes = await serverPost(url, { changes: [], since: Number(srv.since) || 0 }, srv.token)
       mergePulledRows(pullRes.rows || [])
+      dedupeAutoEntries()
       srv.since = pullRes.serverTime
       srv.lastSync = new Date().toISOString()
       rowSnapshot = snapshotTables()
       queueDirtyRows()
-      const local = syncQueue
+      // 本地行比服务器对应行新（或服务器没有）时补推，防止离线修改丢失
+      const serverRows = new Map((pullRes.rows || []).map(r => [`${r.table}:${r.id}`, r]))
+      const now = Date.now()
+      const extra = []
+      for (const table of SYNC_TABLES) {
+        if (table === 'settings') continue // settings 走 queueDirtyRows 已覆盖
+        for (const row of tableRows(table) || []) {
+          if (!row || row.id == null) continue
+          const sr = serverRows.get(`${table}:${row.id}`)
+          if (sr && (row.updatedAt || 0) <= (sr.updatedAt || 0)) continue
+          if (!row.updatedAt) row.updatedAt = now
+          extra.push({ table, id: String(row.id), data: JSON.parse(JSON.stringify(row)), updatedAt: row.updatedAt, deleted: false })
+          rowSnapshot[table].set(String(row.id), JSON.stringify(row))
+        }
+      }
+      const local = syncQueue.concat(extra)
       syncQueue = []
       if (local.length) {
         let pushRes
@@ -855,9 +913,11 @@ export async function syncNow() {
           throw e
         }
         mergePulledRows(pushRes.rows || [])
+        dedupeAutoEntries()
         srv.since = pushRes.serverTime
         rowSnapshot = snapshotTables()
       }
+      persistQueue()
       return
     }
     const changes = syncQueue
@@ -870,9 +930,11 @@ export async function syncNow() {
       throw e
     }
     mergePulledRows(res.rows || [])
+    dedupeAutoEntries()
     srv.since = res.serverTime
     srv.lastSync = new Date().toISOString()
     rowSnapshot = snapshotTables()
+    persistQueue()
   } catch (e) {
     syncStatus.error = errMsg(e)
     throw e
