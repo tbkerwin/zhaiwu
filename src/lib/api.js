@@ -5,6 +5,9 @@
 
 const LS_KEY = 'zhaiwu_state_v8'
 
+// 内置同步服务器地址（无域名，HTTP 明文；plugin-http 走 Rust reqwest 不受 cleartext 限制）
+export const DEFAULT_SYNC_URL = 'http://156.233.228.231:3000'
+
 // 浏览器预览模式：与 Rust 共用同一份种子数据（Vite 构建时内联）
 import seedJson from '../../src-tauri/seed/seed-2026-12-12.json'
 

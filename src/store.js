@@ -19,7 +19,7 @@ import {
   buildMonthlyPlan,
   buildMonthTimelines
 } from './lib/data'
-import { loadState, saveState, writeAlarmConfig, readPendingActions, exportBackup, listBackups, restoreBackup, serverPost, isTauri } from './lib/api'
+import { loadState, saveState, writeAlarmConfig, readPendingActions, exportBackup, listBackups, restoreBackup, serverPost, DEFAULT_SYNC_URL, isTauri } from './lib/api'
 import { applyEntryEffects, genEntryId } from './lib/ledger'
 
 // 同步初始化默认值（保证组件 setup 时可安全读取）
@@ -41,7 +41,8 @@ function ensureV8Fields() {
   if (!s.theme) s.theme = 'auto'
   if (typeof s.privacyMask !== 'boolean') s.privacyMask = false
   if (!s.backup) s.backup = { autoEnabled: false, lastBackup: null }
-  if (!s.server) s.server = { url: '', username: '', token: '', lastSync: null, since: 0, autoSync: true }
+  if (!s.server) s.server = { url: DEFAULT_SYNC_URL, username: '', token: '', lastSync: null, since: 0, autoSync: true }
+  if (!s.server.url) s.server.url = DEFAULT_SYNC_URL
   migrateFixedFeesToDeductions()
   migrateLoanPrincipals()
 }

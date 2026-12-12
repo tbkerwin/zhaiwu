@@ -147,7 +147,7 @@
       <template v-if="!srv.token">
         <div class="field">
           <label>服务器地址</label>
-          <input v-model="srvForm.url" type="url" inputmode="url" placeholder="例如：http://1.2.3.4:3000">
+          <input v-model="srvForm.url" type="url" inputmode="url" :placeholder="DEFAULT_SYNC_URL">
         </div>
         <div class="field">
           <label>用户名</label>
@@ -332,6 +332,7 @@ import {
   syncStatus
 } from '../store'
 import { formatMoney } from '../lib/data'
+import { DEFAULT_SYNC_URL } from '../lib/api'
 import { showToast } from '../lib/toast'
 
 const fmt = formatMoney
@@ -505,7 +506,7 @@ function saveSettingsForm() {
 // ===== 服务器同步（S2） =====
 const srv = state.settings.server
 const srvForm = reactive({
-  url: srv.url || '',
+  url: srv.url || DEFAULT_SYNC_URL,
   username: srv.username || '',
   password: ''
 })
