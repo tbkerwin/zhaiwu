@@ -13,6 +13,11 @@ export default defineConfig(({ mode }) => {
       emptyOutDir: true
     },
     // Tauri dev 固定端口，devUrl 需与 tauri.conf.json 一致
-    server: isTauri ? { port: 5173, strictPort: true } : {}
+    server: {
+      ...(isTauri ? { port: 5173, strictPort: true } : {}),
+      watch: {
+        ignored: ['**/src-tauri/gen/**', '**/src-tauri/target/**']
+      }
+    }
   }
 })

@@ -6,10 +6,6 @@
 
       <template v-if="!srv.token">
         <div class="field">
-          <label>服务器地址</label>
-          <input v-model="srvForm.url" type="url" inputmode="url" :placeholder="DEFAULT_SYNC_URL">
-        </div>
-        <div class="field">
           <label>用户名</label>
           <input v-model="srvForm.username" type="text" autocomplete="username">
         </div>
@@ -320,8 +316,10 @@ function toggleMask() {
 
 // ===== 数据备份与同步（登录多账户 + 导入导出） =====
 const srv = state.settings.server
+// 服务器地址固定内置，不在界面展示
+const SYNC_URL = DEFAULT_SYNC_URL
 const srvForm = reactive({
-  url: srv.url || DEFAULT_SYNC_URL,
+  url: SYNC_URL,
   username: '',
   password: ''
 })
