@@ -1,10 +1,10 @@
 // ============================================
-// 应用状态：单一数据源 + 自动持久化
+// 应用状态：Rust 持久化 + 前端 reactive 副本
+// 单一事实源在 Rust（state.json），前端改动防抖后整体落盘
 // ============================================
 
 import { reactive, computed, watch } from 'vue'
 import {
-  STORAGE_KEY,
   getDefaultData,
   normalizeData,
   generateId,
@@ -19,27 +19,116 @@ import {
   buildMonthlyPlan,
   buildMonthTimelines
 } from './lib/data'
+import { loadState, saveState, writeAlarmConfig, readPendingActions, exportBackup, listBackups, restoreBackup, isTauri } from './lib/api'
+import { applyEntryEffects, genEntryId } from './lib/ledger'
 
-function readStored() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return getDefaultData()
-    return normalizeData(JSON.parse(raw))
-  } catch (e) {
-    console.error('读取本地数据失败：', e)
-    return getDefaultData()
+// 同步初始化默认值（保证组件 setup 时可安全读取）
+export const state = reactive(getDefaultData())
+
+let hydrated = false
+
+// 补全 v8 新增字段（旧数据/种子数据缺失时）
+function ensureV8Fields() {
+  if (!state.ledger || !Array.isArray(state.ledger.entries)) {
+    state.ledger = { entries: [] }
+  }
+  if (!Array.isArray(state.cards)) state.cards = []
+  if (!Array.isArray(state.receivables)) state.receivables = []
+  const s = state.settings
+  if (!Array.isArray(s.salaryRules)) s.salaryRules = []
+  if (!Array.isArray(s.autoDeductions)) s.autoDeductions = []
+  if (!s.linkage) s.linkage = { debtAutoRecord: 'confirm', reminderDaysBefore: 1 }
+  if (!s.theme) s.theme = 'auto'
+  if (typeof s.privacyMask !== 'boolean') s.privacyMask = false
+  if (!s.backup) s.backup = { autoEnabled: false, lastBackup: null }
+  migrateFixedFeesToDeductions()
+  migrateLoanPrincipals()
+}
+
+// M6：旧的 fixedFees（固定扣费）统一并入 autoDeductions（自动扣款）
+// 同名同额的自动扣款已存在时跳过，避免与种子数据重复；迁移后 fixedFees 清空
+function migrateFixedFeesToDeductions() {
+  const fees = state.settings.fixedFees || []
+  if (fees.length === 0) return
+  const ded = state.settings.autoDeductions || []
+  for (const f of fees) {
+    const dup = ded.find(r => r.name === f.name && Number(r.amount) === Number(f.amount))
+    if (dup) continue
+    ded.push({
+      id: f.id || generateId('ad'),
+      name: f.name || '固定扣费',
+      enabled: true,
+      day: 5,
+      amount: Number(f.amount) || 0,
+      cardId: null,
+      category: '订阅会员',
+      needConfirm: false,
+      note: '由固定扣费迁移'
+    })
+  }
+  state.settings.autoDeductions = ded
+  state.settings.fixedFees = []
+}
+
+// 旧版本数据没有「原始总本金」字段：按债务名称自动补齐（覆盖安装场景）
+// 与种子数据同源（剩余债务.ini / 债务组成分析 CSV）；用户手动填过的值不覆盖
+const LOAN_PRINCIPAL_DEFAULTS = {
+  '车贷': 116000,
+  '信用卡分期1': 2338.66,
+  '信用卡分期2': 2000,
+  '信用卡分期3': 5024.86,
+  '信用卡分期4': 5380,
+  '信用卡分期5': 1500,
+  '借呗1': 12000,
+  '借呗2': 1410,
+  '借呗3': 2500,
+  '借呗4': 500,
+  '借呗5': 3887,
+  '借呗6': 2000
+}
+
+function migrateLoanPrincipals() {
+  for (const d of state.debts || []) {
+    if (!(d.loanPrincipal > 0) && LOAN_PRINCIPAL_DEFAULTS[d.name] != null) {
+      d.loanPrincipal = LOAN_PRINCIPAL_DEFAULTS[d.name]
+    }
   }
 }
 
-export const state = reactive(readStored())
-
-// 任何改动自动写回 localStorage
-watch(state, () => {
+/**
+ * 从持久层水合状态。main.js 在 mount 前调用。
+ */
+export async function initStore() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+    const data = await loadState()
+    if (data) {
+      Object.assign(state, normalizeData(data))
+    }
+    ensureV8Fields()
   } catch (e) {
-    console.error('保存本地数据失败：', e)
+    console.error('加载数据失败，使用默认数据：', e)
+    ensureV8Fields()
   }
+  hydrated = true
+  // M5：消费通知确认结果 + 下发当日规则（仅 Tauri 环境）
+  if (isTauri) {
+    await applyPendingActions().catch(e => console.error('待落账处理失败：', e))
+    await publishTodayAlarmConfig().catch(e => console.error('闹钟配置写入失败：', e))
+  }
+}
+
+// 深度 watch：任何改动防抖 500ms 后整体写回 Rust
+let saveTimer = null
+watch(state, () => {
+  if (!hydrated) return
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    saveState(JSON.parse(JSON.stringify(state))).catch(err => {
+      console.error('保存数据失败：', err)
+    })
+    // 设置变化后同步当日闹钟配置
+    publishTodayAlarmConfig().catch(() => {})
+  }, 500)
 }, { deep: true })
 
 // ============================================
@@ -70,6 +159,226 @@ export const monthlyPlan = computed(() => buildMonthlyPlan(state))
 // 日级时间线：每月按日列出收入与还款，含每日余额与资金流向
 export const monthTimelines = computed(() => buildMonthTimelines(state))
 
+// 资产派生：卡片余额合计（含负余额信用卡）、应收借出款、净资产
+export const assetTotals = computed(() => {
+  const cards = state.cards.filter(c => !c.hidden)
+  const cardSum = cards.reduce((s, c) => s + (Number(c.balance) || 0), 0)
+  // 信用卡负余额属于待出账欠款，不计入债务合计（避免与债务列表重复）
+  const cardDebt = cards.reduce((s, c) => {
+    const b = Number(c.balance) || 0
+    return s + (b < 0 ? -b : 0)
+  }, 0)
+  // 借出款：未还金额属于债权资产
+  const receivableSum = (state.receivables || [])
+    .filter(r => !r.hidden)
+    .reduce((s, r) => s + (Number(r.outstanding) || 0), 0)
+  const debt = totalDebt(state)
+  return {
+    cardSum: cardSum + cardDebt, // 总资产按「无欠款口径」计
+    receivableSum,
+    cardDebt,
+    netAsset: cardSum + cardDebt + receivableSum - debt
+  }
+})
+
+// ============================================
+// 记账账本操作（带卡余额/债务/应收联动）
+// ============================================
+
+function pushEntry(entry) {
+  state.ledger.entries.push(entry)
+  applyEntryEffects(entry, state, 1)
+}
+
+/** 新增账目：form 由 TabLedger 表单构造，含联动字段 */
+export function addEntry(form) {
+  const entry = {
+    id: genEntryId(),
+    date: form.date,
+    time: form.time,
+    type: form.type,
+    amount: parseFloat(form.amount) || 0,
+    category: form.category,
+    note: form.note || '',
+    cardId: form.cardId || null,
+    toCardId: form.toCardId || null,
+    debtId: form.debtId || null,
+    receivableId: form.receivableId || null,
+    receivableType: form.receivableType || null,
+    autoSource: form.autoSource || null,
+    createdAt: new Date().toISOString()
+  }
+  pushEntry(entry)
+  return entry
+}
+
+/** 编辑账目：回滚旧影响，应用新影响 */
+export function updateEntry(id, patch) {
+  const idx = state.ledger.entries.findIndex(e => e.id === id)
+  if (idx < 0) return
+  const old = state.ledger.entries[idx]
+  applyEntryEffects(old, state, -1)
+  const next = { ...old, ...patch }
+  next.amount = parseFloat(next.amount) || 0
+  applyEntryEffects(next, state, 1)
+  state.ledger.entries[idx] = next
+}
+
+/** 删除账目：回滚影响 */
+export function deleteEntry(id) {
+  const idx = state.ledger.entries.findIndex(e => e.id === id)
+  if (idx < 0) return
+  const old = state.ledger.entries[idx]
+  applyEntryEffects(old, state, -1)
+  state.ledger.entries.splice(idx, 1)
+}
+
+// ============================================
+// 资产卡片操作（M3）
+// ============================================
+
+export function addCard(form) {
+  const card = {
+    id: generateId('c'),
+    name: form.name || '未命名卡',
+    bank: form.bank || '',
+    type: form.type === 'credit' ? 'credit' : 'debit',
+    balance: parseFloat(form.balance) || 0,
+    creditLimit: form.creditLimit ? parseFloat(form.creditLimit) : null,
+    color: form.color || '#3B82F6',
+    hidden: false,
+    note: form.note || ''
+  }
+  state.cards.push(card)
+  return card
+}
+
+export function updateCard(id, patch) {
+  const idx = state.cards.findIndex(c => c.id === id)
+  if (idx < 0) return
+  state.cards[idx] = { ...state.cards[idx], ...patch }
+}
+
+export function deleteCard(id) {
+  state.cards = state.cards.filter(c => c.id !== id)
+}
+
+/** 余额校正：差额自动生成一笔「调整」记录留痕 */
+export function adjustCardBalance(cardId, actualBalance, note) {
+  const card = state.cards.find(c => c.id === cardId)
+  if (!card) return
+  const diff = (parseFloat(actualBalance) || 0) - (Number(card.balance) || 0)
+  if (Math.abs(diff) < 0.005) return
+  const d = new Date()
+  const entry = {
+    id: genEntryId(),
+    date: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
+    time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+    type: 'adjust',
+    amount: diff,
+    category: '余额校正',
+    note: note || `校正 ${card.name}：${card.balance} → ${actualBalance}`,
+    cardId,
+    toCardId: null,
+    debtId: null,
+    receivableId: null,
+    receivableType: null,
+    autoSource: null,
+    createdAt: new Date().toISOString()
+  }
+  state.ledger.entries.push(entry)
+  card.balance = parseFloat(actualBalance) || 0
+}
+
+// ============================================
+// 借出款操作（M3）
+// ============================================
+
+export function addReceivable(form) {
+  const rec = {
+    id: generateId('r'),
+    name: form.name || '未命名',
+    principal: parseFloat(form.principal) || 0,
+    outstanding: parseFloat(form.outstanding) || parseFloat(form.principal) || 0,
+    note: form.note || '',
+    records: [],
+    hidden: false
+  }
+  state.receivables.push(rec)
+  return rec
+}
+
+export function updateReceivable(id, patch) {
+  const idx = (state.receivables || []).findIndex(r => r.id === id)
+  if (idx < 0) return
+  state.receivables[idx] = { ...state.receivables[idx], ...patch }
+}
+
+export function deleteReceivable(id) {
+  state.receivables = (state.receivables || []).filter(r => r.id !== id)
+}
+
+// ============================================
+// M5 定时记账：待落账消费 + 当日规则下发
+// ============================================
+
+function hasAutoRecord(ym, autoSource) {
+  return (state.ledger.entries || []).some(
+    e => e.autoSource === autoSource && (e.date || '').startsWith(ym)
+  )
+}
+
+/** App 打开时消费 Kotlin 通知按钮写入的待落账清单 */
+async function applyPendingActions() {
+  const pending = await readPendingActions().catch(() => [])
+  for (const line of pending) {
+    const [kind, ruleId, date, amount, name, apply] = line.split('|')
+    if (apply !== '1') continue // 「忽略本月」
+    const ym = (date || '').slice(0, 7)
+    const autoSource = `${kind}:${ruleId}`
+    if (hasAutoRecord(ym, autoSource)) continue // 幂等
+    const rule = kind === 'salary'
+      ? (state.settings.salaryRules || []).find(r => r.id === ruleId)
+      : (state.settings.autoDeductions || []).find(r => r.id === ruleId)
+    addEntry({
+      type: kind === 'salary' ? 'income' : 'expense',
+      amount: parseFloat(amount) || 0,
+      category: (rule && rule.category) || (kind === 'salary' ? '工资' : '订阅会员'),
+      cardId: (rule && rule.cardId) || (state.cards[0] && state.cards[0].id),
+      debtId: null,
+      date: date,
+      time: '00:05',
+      note: `自动记账 ${name}`,
+      autoSource
+    })
+  }
+  if (pending.some(l => l.split('|')[5] === '1')) {
+    const { showToast } = await import('./lib/toast')
+    // 延迟到 UI 挂载后提示
+    setTimeout(() => showToast('已按通知确认自动记账'), 1500)
+  }
+}
+
+/** 把「今日应触发」的规则写入文件，供每日 00:05 闹钟读取 */
+async function publishTodayAlarmConfig() {
+  const now = new Date()
+  const day = now.getDate()
+  const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+  const date = `${ym}-${String(day).padStart(2, '0')}`
+  const lines = []
+  for (const r of state.settings.salaryRules || []) {
+    if (!r.enabled || r.payDay !== day) continue
+    if (hasAutoRecord(ym, `salary:${r.id}`)) continue
+    lines.push(['salary', r.id, date, r.amount, r.name, r.needConfirm ? '1' : '0'].join('|'))
+  }
+  for (const r of state.settings.autoDeductions || []) {
+    if (!r.enabled || r.day !== day) continue
+    if (hasAutoRecord(ym, `deduction:${r.id}`)) continue
+    lines.push(['deduction', r.id, date, r.amount, r.name, r.needConfirm ? '1' : '0'].join('|'))
+  }
+  await writeAlarmConfig(lines).catch(() => {})
+}
+
 // ============================================
 // 债务操作
 // ============================================
@@ -78,11 +387,15 @@ export function saveDebt(debt) {
   const idx = state.debts.findIndex(d => d.id === debt.id)
   if (idx >= 0) {
     state.debts[idx] = { ...state.debts[idx], ...debt }
+    // 原始本金未填或清空时回落为当前剩余本金
+    const cur = state.debts[idx]
+    if (!(cur.loanPrincipal > 0)) cur.loanPrincipal = null
   } else {
     state.debts.push({
       id: generateId('d'),
       paidHistory: [],
       originalPrincipal: debt.principal || 0,
+      loanPrincipal: debt.loanPrincipal > 0 ? debt.loanPrincipal : null,
       ...debt
     })
   }
@@ -102,22 +415,84 @@ export function prepayDebt(id, amount) {
   if (debt.principal === 0) debt.remainingPeriods = 0
 }
 
-// ============================================
-// 固定扣费（会员等自动扣款）
-// ============================================
-
-export function saveFixedFee(fee) {
-  const list = state.settings.fixedFees
-  const idx = list.findIndex(f => f.id === fee.id)
-  if (idx >= 0) {
-    list[idx] = { ...list[idx], ...fee }
+/** 提前还款 + 可选同时记入账本（M4 联动） */
+export function prepayDebtWithLedger(id, amount, withLedger = true, cardId = null) {
+  const debt = state.debts.find(d => d.id === id)
+  if (!debt || !amount || amount <= 0) return
+  if (withLedger) {
+    const d = new Date()
+    const debtEntry = {
+      type: 'expense',
+      amount,
+      category: '债务还款',
+      cardId: cardId || (state.cards[0] && state.cards[0].id),
+      debtId: id,
+      date: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
+      time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+      note: `提前还款 ${debt.name}`
+    }
+    const err = validateEntrySimple(debtEntry)
+    if (err) throw new Error(err)
+    addEntry(debtEntry)
   } else {
-    list.push({ id: generateId('f'), name: '扣费项', amount: 0, ...fee })
+    prepayDebt(id, amount)
   }
 }
 
-export function deleteFixedFee(id) {
-  state.settings.fixedFees = state.settings.fixedFees.filter(f => f.id !== id)
+function validateEntrySimple(e) {
+  if (!e.cardId || !state.cards.some(c => c.id === e.cardId)) return '请选择有效的扣款卡'
+  if (!(e.amount > 0)) return '金额无效'
+  return null
+}
+
+/** 今日到期债务（M4 到期提醒，App 打开时检查） */
+export function todaysDueDebts() {
+  const today = new Date()
+  const day = today.getDate()
+  const ym = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`
+  return (state.debts || []).filter(d => {
+    if ((Number(d.principal) || 0) <= 0) return false
+    if (d.dueDay !== day && !isScheduleDue(d, ym, day)) return false
+    // 本月已有关联还款记录则不提醒
+    const recorded = (state.ledger.entries || []).some(
+      e => e.debtId === d.id && (e.date || '').startsWith(ym)
+    )
+    return !recorded
+  })
+}
+
+function isScheduleDue(d, ym, day) {
+  if (!Array.isArray(d.schedule)) return false
+  const item = d.schedule.find(s => s.month === ym)
+  return !!item && Number(d.dueDay) === day
+}
+
+// ============================================
+// 自动扣款（M6：固定扣费统一并入此处，包月会员等）
+// ============================================
+
+export function saveAutoDeduction(rule) {
+  const list = state.settings.autoDeductions
+  const idx = list.findIndex(r => r.id === rule.id)
+  if (idx >= 0) {
+    list[idx] = { ...list[idx], ...rule }
+  } else {
+    list.push({
+      id: generateId('ad'),
+      name: '自动扣款',
+      enabled: true,
+      day: 5,
+      amount: 0,
+      cardId: null,
+      category: '订阅会员',
+      needConfirm: false,
+      ...rule
+    })
+  }
+}
+
+export function deleteAutoDeduction(id) {
+  state.settings.autoDeductions = state.settings.autoDeductions.filter(r => r.id !== id)
 }
 
 // ============================================
@@ -145,21 +520,177 @@ export async function importJSON(file) {
     throw new Error('数据格式不正确')
   }
   Object.assign(state, data)
+  ensureV8Fields()
 }
 
 export function resetAll() {
   Object.assign(state, getDefaultData())
+  ensureV8Fields()
 }
 
-// 清理 Service Worker 与缓存后重新加载（用于卡在旧版本的设备）
+// ============================================
+// M6：CSV 导入债务总账本 + 备份强化
+// ============================================
+
+/** 解析 CSV 文本为字符串矩阵（支持引号包裹字段，含逗号/换行） */
+function parseCsvRows(text) {
+  const rows = []
+  let row = []
+  let cell = ''
+  let inQuotes = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { cell += '"'; i++ } else inQuotes = false
+      } else cell += ch
+    } else if (ch === '"') {
+      inQuotes = true
+    } else if (ch === ',') {
+      row.push(cell); cell = ''
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i++
+      row.push(cell); cell = ''
+      if (row.some(c => c.trim() !== '')) rows.push(row)
+      row = []
+    } else {
+      cell += ch
+    }
+  }
+  row.push(cell)
+  if (row.some(c => c.trim() !== '')) rows.push(row)
+  return rows
+}
+
+/** 解码 CSV 原始字节：优先 UTF-8，失败回退 GBK（Excel 导出的中文 CSV 常见） */
+export async function decodeCsvFile(file) {
+  const buf = await file.arrayBuffer()
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf)
+  } catch (e) {
+    try {
+      return new TextDecoder('gbk').decode(buf)
+    } catch (e2) {
+      return new TextDecoder('utf-8').decode(buf)
+    }
+  }
+}
+
+/**
+ * 从 CSV 导入债务总账本（覆盖式替换 debts，其余数据不动）
+ * 表头：序号,债务名称,类型,剩余本金(元),剩余期数,每期还款(元),扣款日,还款区间,备注
+ * 「按月不等」的借呗行自动沿用现有同名债务的逐期表 schedule 与利率
+ * 「待出账」类行（如信用卡余额）跳过，应在资产管理中以负余额信用卡维护
+ */
+export function importCsvDebts(text) {
+  const rows = parseCsvRows(text)
+  // 定位表头行
+  const headerIdx = rows.findIndex(r => r.some(c => c.trim() === '债务名称'))
+  if (headerIdx < 0) throw new Error('未找到表头行（需包含「债务名称」列）')
+  const head = rows[headerIdx].map(c => c.trim())
+  const col = name => head.findIndex(h => h.startsWith(name))
+  const iName = col('债务名称')
+  const iType = col('类型')
+  const iPrincipal = head.findIndex(h => h.includes('剩余本金'))
+  const iPeriods = head.findIndex(h => h.includes('剩余期数'))
+  const iPay = head.findIndex(h => h.includes('每期还款'))
+  const iDue = col('扣款日')
+  const iNote = col('备注')
+  if (iName < 0 || iPrincipal < 0) throw new Error('CSV 列不完整（需含债务名称/剩余本金）')
+
+  const num = s => {
+    const v = parseFloat(String(s || '').replace(/[^0-9.\-]/g, ''))
+    return isNaN(v) ? null : v
+  }
+
+  const imported = []
+  let skipped = 0
+  let scheduleKept = 0
+  for (const r of rows.slice(headerIdx + 1)) {
+    const name = (r[iName] || '').trim()
+    if (!name) continue
+    const principal = num(r[iPrincipal])
+    const periods = num(r[iPeriods])
+    const perPeriod = num(r[iPay])
+    // 待出账/无期数行（如「信用卡余额」）跳过
+    if (principal === null || (periods === null && perPeriod === null)) {
+      skipped++
+      continue
+    }
+    const dueMatch = String(r[iDue] || '').match(/(\d+)\s*日/)
+    const dueDay = dueMatch ? parseInt(dueMatch[1], 10) : 5
+    const note = (r[iNote] || '').trim()
+    // 从备注提取原始总本金（如「本金2338.66分24期」）
+    const loanMatch = note.match(/本金([\d,]+(?:\.\d+)?)/)
+    const loanPrincipal = loanMatch ? parseFloat(loanMatch[1].replace(/,/g, '')) : null
+    const base = {
+      id: generateId('d'),
+      name,
+      type: (r[iType] || '其他').trim(),
+      principal,
+      monthlyPayment: perPeriod === null ? 0 : perPeriod,
+      remainingPeriods: periods === null ? 0 : Math.round(periods),
+      dueDay,
+      note,
+      originalPrincipal: principal,
+      loanPrincipal: loanPrincipal > 0 ? loanPrincipal : null,
+      paidHistory: [],
+      startOffset: 0,
+      autoRecord: true,
+      schedule: null
+    }
+    // 「按月不等」：沿用现有同名债务的逐期表与利率信息
+    const existing = state.debts.find(d => d.name === name)
+    if (perPeriod === null && existing && Array.isArray(existing.schedule) && existing.schedule.length) {
+      imported.push({
+        ...existing,
+        ...base,
+        loanPrincipal: base.loanPrincipal || existing.loanPrincipal || null,
+        schedule: existing.schedule,
+        annualRate: existing.annualRate ?? existing.rate ?? null
+      })
+      scheduleKept++
+    } else {
+      imported.push(base)
+    }
+  }
+  if (imported.length === 0) throw new Error('未解析到有效债务行')
+  state.debts = imported
+  return { imported: imported.length, skipped, scheduleKept }
+}
+
+// ===== 备份强化 =====
+
+/** 立即备份当前状态（Tauri 写入 App 私有目录，保留最近 10 份） */
+export async function backupNow() {
+  const name = await exportBackup(JSON.parse(JSON.stringify(state)))
+  state.settings.backup = { ...(state.settings.backup || {}), lastBackup: new Date().toISOString() }
+  return name
+}
+
+export function getBackups() {
+  return listBackups()
+}
+
+/** 从备份恢复：水合备份 JSON 到当前状态 */
+export async function restoreFromBackup(name) {
+  const data = await restoreBackup(name)
+  const norm = normalizeData(data)
+  if (!Array.isArray(norm.debts) || !norm.settings) {
+    throw new Error('备份数据格式不正确')
+  }
+  Object.assign(state, norm)
+  ensureV8Fields()
+}
+
+// 清理 Service Worker 与缓存后重新加载（仅旧 PWA 模式需要，Tauri 下为空操作）
 export async function forceUpdate() {
+  if (isTauri) return
   try {
     if ('serviceWorker' in navigator) {
       const regs = await navigator.serviceWorker.getRegistrations()
       await Promise.all(regs.map(r => r.unregister()))
     }
-  } catch (e) { /* 忽略 */ }
-  try {
     if (window.caches) {
       const keys = await caches.keys()
       await Promise.all(keys.map(k => caches.delete(k)))

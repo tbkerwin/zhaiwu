@@ -13,3 +13,10 @@ npm-debug.log*
 
 # Node
 node_modules/
+
+# Vite (Tauri 构建产物)
+dist/
+
+# Rust
+src-tauri/target/
+src-tauri/gen/

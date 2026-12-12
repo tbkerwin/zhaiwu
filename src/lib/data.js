@@ -76,11 +76,8 @@ export const DEFAULT_SETTINGS = {
   emergencyReserve: 4800,   // 应急储备底线（备用金最低点 4975，红线 4800）
   startDate: '2026-10-01',
   strategy: 'conservative',
-  // 每月固定会员扣费（自动扣款，计入硬性支出）
-  fixedFees: [
-    { id: 'fee1', name: '会员扣费 1', amount: 68 },
-    { id: 'fee2', name: '会员扣费 2', amount: 11 }
-  ],
+  // 每月固定会员扣费（已统一到 settings.autoDeductions，见 M5/M6）
+  fixedFees: [],
   monthlyIncomeOverrides: {
     '2026-09': 400          // 9 月仅 28 号一笔 400 元
   }
@@ -203,6 +200,8 @@ export function normalizeData(data) {
   data.debts = data.debts
     .filter(d => d && typeof d === 'object')
     .map(d => ({
+      // 保留扩展字段（schedule 逐期表、autoRecord 等新增字段）
+      ...d,
       id: d.id || generateId('d'),
       name: d.name || '未命名',
       type: d.type || '其他',
@@ -210,13 +209,19 @@ export function normalizeData(data) {
       originalPrincipal: typeof d.originalPrincipal === 'number'
         ? d.originalPrincipal
         : (typeof d.principal === 'number' ? d.principal : 0),
+      // 原始总本金（放款/分期总额，含已还部分）：进度条按此口径计算，缺失时回退 originalPrincipal
+      loanPrincipal: typeof d.loanPrincipal === 'number' && d.loanPrincipal > 0
+        ? d.loanPrincipal
+        : null,
       monthlyPayment: typeof d.monthlyPayment === 'number' ? d.monthlyPayment : 0,
       firstMonthPayment: typeof d.firstMonthPayment === 'number' ? d.firstMonthPayment : null,
       startOffset: typeof d.startOffset === 'number' ? d.startOffset : 0,
       remainingPeriods: typeof d.remainingPeriods === 'number' ? d.remainingPeriods : 0,
       dueDay: typeof d.dueDay === 'number' ? d.dueDay : 5,
       note: typeof d.note === 'string' ? d.note : '',
-      paidHistory: Array.isArray(d.paidHistory) ? d.paidHistory : []
+      paidHistory: Array.isArray(d.paidHistory) ? d.paidHistory : [],
+      autoRecord: d.autoRecord !== false,
+      schedule: Array.isArray(d.schedule) && d.schedule.length > 0 ? d.schedule : null
     }))
 
   data.transactions = data.transactions
@@ -274,20 +279,27 @@ export function totalDebt(data) {
 }
 
 export function totalOriginal(data) {
-  return (data.debts || []).reduce((sum, d) => sum + d.originalPrincipal, 0)
+  return (data.debts || []).reduce((sum, d) => sum + (d.loanPrincipal || d.originalPrincipal), 0)
 }
 
 export function totalPaid(data) {
-  return (data.debts || []).reduce((sum, d) => sum + (d.originalPrincipal - d.principal), 0)
+  return (data.debts || []).reduce(
+    (sum, d) => sum + ((d.loanPrincipal || d.originalPrincipal) - d.principal),
+    0
+  )
 }
 
 export function totalRemainingPeriods(data) {
   return (data.debts || []).reduce((sum, d) => sum + d.remainingPeriods, 0)
 }
 
-// 每月固定扣费合计（会员等自动扣款，计入硬性支出）
+// 每月固定扣费合计（硬性支出）＝固定扣费 + 启用中的自动扣款（会员等，M6 起统一口径）
 export function totalFixedFees(settings) {
-  return (settings.fixedFees || []).reduce((sum, f) => sum + (f.amount || 0), 0)
+  const fees = (settings.fixedFees || []).reduce((sum, f) => sum + (f.amount || 0), 0)
+  const ded = (settings.autoDeductions || [])
+    .filter(r => r.enabled !== false)
+    .reduce((sum, r) => sum + (Number(r.amount) || 0), 0)
+  return fees + ded
 }
 
 // 月可支配 = 工资 + 滴滴收入 − 生活费 − 固定扣费
