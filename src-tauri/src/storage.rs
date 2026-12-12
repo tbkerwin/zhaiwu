@@ -24,18 +24,18 @@ fn state_path(app: &tauri::AppHandle) -> PathBuf {
     dir.join("state.json")
 }
 
-/// 读取状态；文件不存在或损坏时返回种子数据
-pub fn load(app: &tauri::AppHandle) -> AppState {
+/// 读取状态；文件不存在或损坏时返回 None（空账本启动，数据全靠服务器同步）
+pub fn load(app: &tauri::AppHandle) -> Option<AppState> {
     let path = state_path(app);
     if let Ok(raw) = fs::read_to_string(&path) {
         match serde_json::from_str::<AppState>(&raw) {
-            Ok(state) => return state,
+            Ok(state) => return Some(state),
             Err(e) => {
-                eprintln!("state.json 解析失败，使用种子数据：{e}");
+                eprintln!("state.json 解析失败，按空账本处理：{e}");
             }
         }
     }
-    seed_state()
+    None
 }
 
 /// 原子写入：先写临时文件再 rename
@@ -60,14 +60,4 @@ pub fn raw_state(app: &tauri::AppHandle) -> Result<Value, String> {
     let path = state_path(app);
     let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
     serde_json::from_str(&raw).map_err(|e| e.to_string())
-}
-
-// ============================================
-// 种子数据（2026-12-12 债务总账本）
-// ============================================
-
-const SEED_JSON: &str = include_str!("../seed/seed-2026-12-12.json");
-
-pub fn seed_state() -> AppState {
-    serde_json::from_str(SEED_JSON).expect("内置种子数据解析失败")
 }

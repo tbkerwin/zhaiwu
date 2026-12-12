@@ -5,7 +5,7 @@
 
 import { reactive, computed, watch } from 'vue'
 import {
-  getDefaultData,
+  getEmptyData,
   normalizeData,
   generateId,
   totalDebt,
@@ -22,8 +22,8 @@ import {
 import { loadState, saveState, writeAlarmConfig, readPendingActions, exportBackup, listBackups, restoreBackup, serverPost, DEFAULT_SYNC_URL, isTauri } from './lib/api'
 import { applyEntryEffects, genEntryId } from './lib/ledger'
 
-// 同步初始化默认值（保证组件 setup 时可安全读取）
-export const state = reactive(getDefaultData())
+// 同步初始化默认值（空账本；有本地存档或服务器数据后水合覆盖）
+export const state = reactive(getEmptyData())
 
 let hydrated = false
 
@@ -535,7 +535,7 @@ export async function importJSON(file) {
 }
 
 export function resetAll() {
-  Object.assign(state, getDefaultData())
+  Object.assign(state, getEmptyData())
   ensureV8Fields()
 }
 

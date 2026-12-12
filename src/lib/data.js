@@ -161,9 +161,20 @@ export function getDefaultData() {
   }
 }
 
+// 空账本：不预置任何债务（全新设备从服务器同步取数）
+export function getEmptyData() {
+  return {
+    debts: [],
+    settings: JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
+    transactions: [],
+    assets: [],
+    version: 7
+  }
+}
+
 // 保证所有字段类型正确，缺失字段用默认值补全（兼容旧版本数据）
 export function normalizeData(data) {
-  if (!data || typeof data !== 'object') return getDefaultData()
+  if (!data || typeof data !== 'object') return getEmptyData()
 
   if (!Array.isArray(data.debts)) data.debts = []
   if (!Array.isArray(data.transactions)) data.transactions = []

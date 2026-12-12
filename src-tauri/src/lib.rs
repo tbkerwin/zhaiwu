@@ -10,9 +10,9 @@ use std::path::PathBuf;
 
 use models::AppState;
 
-/// 读取全部状态（文件缺失时返回 2026-12-12 种子数据）
+/// 读取全部状态（文件缺失时返回 null：空账本启动，数据全靠服务器同步）
 #[tauri::command]
-fn load_state(app: tauri::AppHandle) -> AppState {
+fn load_state(app: tauri::AppHandle) -> Option<AppState> {
     storage::load(&app)
 }
 
