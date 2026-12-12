@@ -1,6 +1,6 @@
-# 个人财务管家（安卓离线版）软件开发手册
+# 个人财务管家（安卓离线版 + 云同步）软件开发手册
 
-> 版本：v1.0　|　日期：2026-12-12　|　改编自现有项目 `zhaiwu-main`（Vue 3 负债管理 PWA）
+> 版本：v3.0.0　|　日期：2026-12-12　|　Vue 3 + Tauri 2 + Rust + Fastify + MySQL 多账户云同步
 
 ---
 
@@ -19,7 +19,8 @@
 
 ### 1.2 核心原则
 
-- **完全离线**：不依赖任何网络，无账号系统，数据全部存储在设备本地
+- **离线优先**：无网络时记账/负债/资产管理全部可用，数据存设备本地（App 私有目录 state.json，Rust 原子写入）
+- **可选云同步**：登录账号后数据自动双向同步到自建服务器（Fastify + MySQL 多账户），条目级 last-write-wins 合并；未登录/断网照常记账，联网自动补同步
 - **记账独立于负债**：记账账本可自由加减账目，自成体系；负债通过「关联标记」与记账联动，互不污染
 - **单一数据源**：业务数据全部由 Rust 核心层持有并持久化，Vue 前端仅缓存副本用于展示，任何修改通过 `invoke` command 走 Rust 落盘
 
@@ -100,7 +101,7 @@ state = {
         date: '2026-12-12',
         time: '12:30',
         type: 'expense' | 'income' | 'transfer',
-        amount: 2368.33,
+        amount: 25.0,
         category: '餐饮' | '交通' | '债务还款' | '工资' | ...,
         note: '',
         cardId: 'c1',            // 扣款/入账卡
@@ -123,7 +124,7 @@ state = {
   receivables: [
     {
       id: 'r1',
-      name: '王亮',              // 借款人
+      name: '借款人',            // 借款人
       principal: 10000,          // 总借出
       outstanding: 4100,         // 当前未还
       note: '',
@@ -143,21 +144,12 @@ state = {
         name: '工资',              // 规则名
         enabled: true,
         payDay: 10,                // 每月几号发
-        amount: 4400,              // 发多少
+        amount: 4000,              // 发多少
         cardId: 'c1',              // 发到哪张卡
         category: '工资',          // 记入账本的分类
         needConfirm: true          // true=通知确认后写入；false=自动写入
-      },
-      {
-        id: 's2',
-        name: '滴滴',              // 第二套规则：每月自动记一笔
-        enabled: true,
-        payDay: 28,
-        amount: 400,
-        cardId: 'c1',
-        category: '兼职收入',
-        needConfirm: false
       }
+      // 支持多套规则（工资、兼职收入等），每套独立 payDay/amount/cardId
     ],
     // 自动扣款规则（包月会员等固定支出，每月自动记一笔支出）
     autoDeductions: [
@@ -188,31 +180,14 @@ state = {
 
 ### 3.1 初始数据迁移
 
-按 [债务组成分析_2026-12-12更新.csv](c:/Users/Administrator/Desktop/1/债务组成分析_2026-12-12更新.csv) 与 [剩余债务.ini](c:/Users/Administrator/Desktop/1/剩余债务.ini) 灌入种子数据：
+种子数据由个人账本源文件（债务组成分析 CSV / 剩余债务.ini / 现金情况.txt）转换生成：`src-tauri/seed/seed-2026-12-12.json`，结构为：
 
-**债务：12 笔**
+- **债务**：车贷（固定月供）、信用卡分期（每期固定金额）、借呗（先息后本，**逐期精确表** `schedule: [{month, amount}, ...]`，末期含一次性还本）
+- **卡片**：借记卡 / 支付宝 / 负余额信用卡（待出账欠款，不计入债务列表）
+- **应收借出款**：借款人 + 总借出 + 未还
+- **工资规则** 与 **自动扣款规则**：见 §3 `salaryRules` / `autoDeductions`
 
-| 类型 | 笔数 | 要点 |
-|------|------|------|
-| 车贷 | 1 | 剩余 56066.77，29 期，每月 15 日，固定月供 2368.33，扣款卡=邮储银行 |
-| 信用卡分期 | 5 | 每月 5 日扣款，剩余期数 9/12/9/4/4，固定每期金额（本金+利息拆分存入 note） |
-| 借呗（先息后本） | 6 | **逐期录入精确表**：`schedule: [{month:'2027-01', amount:248.04}, ...]`，数据取自剩余债务.ini，末期含一次性还本 |
-
-**卡片：3 张（来源现金情况.txt）**
-
-| 卡 | 余额 | 说明 |
-|----|------|------|
-| 邮储银行 | 2372.79 | 车贷扣款卡，12/15 扣车贷后约剩 4.5 |
-| 支付宝 | 200.39 | 12/15 扣借呗 166.53 后约剩 34 |
-| 信用卡余额 | -1343.99 | 12 月分期扣款已计入；**已确认 1/5 一次性还清**，还款后余额校正为 0（债务列表无此笔，还款仅记支出冲抵卡余额） |
-
-**借出款：1 笔**：王亮，总借出 10000，已还 5900，未还 4100（应收资产）
-
-**工资规则（收入不确定，随时可改）**：工资 每月 11 日 ¥1790（备注：2 月 11 日起可能上调，金额未定）；**预备役 每月 28 日 ¥400（确定到账）**。§7.1 引擎取「规则金额与近 3 个月记账实际收入均值中的低者」，工资上调后改规则金额即自动生效。
-
-**备用金：0**（已用完，无应急储备；12 月起每月现金流完全依赖当月收入，压力值仪表盘的「应急储备月数」维度将持续满分档红色，直到结余重新积累）。
-
-> 已还清债务（花呗、信用卡5）不灌入、不做归档展示（已确认）。现有 `data.js` 的固定月供模型保留，借呗改为 `schedule` 逐期金额表（月份数组，月份到顶自动结束）。
+具体金额与姓名属个人隐私，不入库本手册。已还清债务不灌入、不做归档展示；`data.js` 固定月供模型保留，借呗走逐期表（月份到顶自动结束）。服务器端灌入流程见 `server/scripts/seed-server.mjs`。
 
 ### 3.2 已确认的设计决策
 
@@ -268,8 +243,8 @@ state = {
 | 添加银行卡 | 名称、银行、类型（借记/信用）、初始余额、备注 |
 | 余额自动增减 | 记账支出 → 选卡余额 −amount；收入/工资 → +amount；转账 → 出卡 −、入卡 +；删除/编辑记录 → **反向回滚**余额变动 |
 | 余额校正 | 每张卡支持「余额校正」：输入实际余额，系统自动生成一笔「调整」记录补差，保证账实相符且留痕 |
-| 待出账信用卡 | 特殊卡：初始余额 **-1343.99**（负余额表示欠款）；信用卡消费记支出时可勾选记到此卡继续累负，出账还款时手动校正余额；该卡余额**不计入总负债**（避免与债务列表重复计算） |
-| 借出款管理 | 借款人列表（王亮 ¥4100 未还…）：记借出 = 卡余额 −、应收 +；记收回 = 卡余额 +、应收 −；两种操作都自动生成记账条目（带 receivableId）；收回时可选「计入本月收入」或「仅视为本金收回」 |
+| 待出账信用卡 | 特殊卡：初始余额为负（负余额表示待出账欠款）；信用卡消费记支出时可勾选记到此卡继续累负，出账还款时手动校正余额；该卡余额**不计入总负债**（避免与债务列表重复计算） |
+| 借出款管理 | 借款人列表：记借出 = 卡余额 −、应收 +；记收回 = 卡余额 +、应收 −；两种操作都自动生成记账条目（带 receivableId）；收回时可选「计入本月收入」或「仅视为本金收回」 |
 | 总资产总览 | 总资产 = Σ卡片余额（无欠款口径）+ **应收借出款**；总负债 = Σ债务剩余本金；**净资产 = 总资产 − 总负债**；趋势简图（按月净资产曲线） |
 
 ### 4.4 我的（TabProfile）
@@ -290,7 +265,7 @@ state = {
 **方案：自写 Kotlin AlarmPlugin（AlarmManager 精确闹钟）+ Rust 调度器 + 通知确认**
 
 > 调度器统一管理两类规则：
-> - **salaryRules**（收入）：工资（每月 10 号 ¥4400）、滴滴（每月 28 号 ¥400）等
+> - **salaryRules**（收入）：工资、兼职收入等定时到账规则
 > - **autoDeductions**（支出）：包月会员等固定扣费，每月固定日期自动记一笔支出并扣对应卡余额
 
 ```
@@ -381,7 +356,7 @@ Rust 遍历所有启用的 autoDeductions：
                   （省息 ≈ 提前还款额 × 目标债务月利率 × 剩余期数）
 ```
 
-**到期高峰保护**：未来 3 个月内存在到期还本额 > 3×月结余时，优先建议积累「到期储备」而不是提前还款（针对 2027-10~12 借呗还本高峰 4926/9793/16101）。
+**到期高峰保护**：未来 3 个月内存在到期还本额 > 3×月结余时，优先建议积累「到期储备」而不是提前还款。
 
 **展示**：负债页顶部「💡 还款优化」卡片：本月建议还【借呗3】¥X · 预计省息 ¥Y；展开显示优先序全表（每笔债务的有效利率、建议顺序）。
 
@@ -399,27 +374,26 @@ Rust 遍历所有启用的 autoDeductions：
 
 ---
 
-## 8. 打包与发布流程
+## 8. 打包与发布流程（实际工作流）
 
 ```
-rustup target add aarch64-linux-android        # 0. 安装 Android Rust 交叉编译目标
-npm run build                                  # 1. Vue 构建产物
-cargo tauri android init                       # 2. 初始化 Android 工程（一次性，生成 gen/android）
-cargo tauri android build --apk                # 3. 产出 debug/release APK
-# release 签名：在 gen/android 配置 keystore，或用
-# cargo tauri android build --apk --release + apksigner 签名
+npm run build:tauri                     # 1. Vue 构建产物（tauri 模式）
+npx tauri android build --apk           # 2. 四 ABI release 构建，产出 unsigned APK
+zipalign -f 4 <unsigned> <aligned>      # 3. 对齐（build-tools 36.0.0）
+apksigner sign --ks zhaiwu-release.keystore --ks-pass pass:*** \
+  --ks-key-alias zhaiwu --out 个人财务管家.apk <aligned>   # 4. 签名交付
 ```
 
-**开发环境要求**：Rust toolchain、Android SDK/NDK、JDK 17；桌面调试用 `cargo tauri dev`（同一套 Rust 核心在桌面窗口直接跑，UI/逻辑联调不需要真机）。
+- keystore：`src-tauri/gen/android/zhaiwu-release.keystore`（alias `zhaiwu`）
+- 构建前需停止 vite dev 服务器；桌面调试用 `npm run dev` + `cargo tauri dev`
 
 | 项 | 配置 |
 |----|------|
 | appId | `com.personal.finance` |
 | appName | 个人财务管家 |
 | 最低支持 | Android 8.0 (API 26) |
-| 权限 | `POST_NOTIFICATIONS`、`SCHEDULE_EXACT_ALARM`、`RECEIVE_BOOT_COMPLETED`、文件存储 |
-| 签名 | 自建 keystore，release 签名包；日常迭代可先出 debug APK 自装 |
-| 图标 | 沿用 `docs/icons/icon.svg` 转 Android 自适应图标 |
+| 权限 | `POST_NOTIFICATIONS`、`SCHEDULE_EXACT_ALARM`、`RECEIVE_BOOT_COMPLETED`、`INTERNET`（plugin-http） |
+| 图标 | `docs/icons/icon.svg` 转 Android 自适应图标 |
 
 ---
 
@@ -440,8 +414,8 @@ cargo tauri android build --apk                # 3. 产出 debug/release APK
 
 原 6 个待确认问题已全部确认，决策见 §3.2「已确认的设计决策」，正文已按决策更新：
 
-1. 借呗逐期金额 → 逐期录入精确表，来源 [剩余债务.ini](c:/Users/Administrator/Desktop/1/剩余债务.ini)
-2. 信用卡待出账余额 → 资产管理中一张负余额信用卡（-1343.99），手动维护
+1. 借呗逐期金额 → 逐期录入精确表，来源个人账本源文件
+2. 信用卡待出账余额 → 资产管理中一张负余额信用卡，手动维护
 3. 卡对卡转账 → 需要
 4. 多工资来源 → 需要，`salaryRules` 多套规则（含滴滴）
 5. 应用锁 → 不做
@@ -483,60 +457,71 @@ zhaiwu-main/
 
 ---
 
-## 11. S 阶段：双端同步（2026-12-12 立项）
+## 11. S 阶段：双端同步（已完成：S1 服务端 + S2 安卓接入）
 
-目标：同一套代码适配 **iOS + 安卓**，账本数据存入香港服务器数据库，两端离线可用、联网自动同步。
+目标：同一套代码适配 **iOS + 安卓**，账本数据存入香港服务器 MySQL，多账户登录隔离，两端离线可用、联网自动同步。
 
-**已确认决策**：服务端 Node.js + Fastify；数据库 SQLite；同步策略条目级合并。
+**已确认决策**：服务端 Node.js + Fastify；数据库 **MySQL**（宝塔面板环境，库名/用户 `zhaiwu`）；同步策略条目级合并；**多账户登录制**（无内置账号，App 内登录/注册）。
 
 ### 11.1 整体架构
 
 ```
 ┌─ 安卓 App（Tauri 2 + Kotlin 闹钟，现有）──┐
-│                                         ├──→ 香港服务器 Fastify REST API ──→ SQLite
-└─ iOS App（同一套 Vue + Rust，CI 云构建）──┘       （HTTPS，Caddy 自动证书）
+│                                         ├──→ 香港服务器 Fastify REST API ──→ MySQL
+└─ iOS App（同一套 Vue + Rust，CI 云构建）──┘       （http://<服务器IP>:3000，无域名 HTTP 明文）
                      离线优先：断网照常记账，联网后 push/pull 自动同步
+                     PM2 守护 + pm2 startup 开机自启；服务器地址内置 App 不展示
 ```
 
-### 11.2 同步协议（条目级合并）
+### 11.2 同步协议（条目级合并，已实现）
 
 - 所有业务实体（debts/cards/receivables/ledger_entries/settings）每行带 `updatedAt`（毫秒时间戳）与 `deleted`（软删除墓碑）
-- **push**：`POST /api/sync` 携带本地变更行（id + updatedAt + data）；服务端按 id upsert，**仅当来行 updatedAt 更新时覆盖**（last-write-wins per row）
-- **pull**：同一响应返回服务端变更行 + 服务器时间；客户端按 id 合并进本地 JSON 状态
-- 删除同步为墓碑行，两端各自治理
-- 单用户体系：注册/登录（密码 bcrypt）→ JWT token；后续可扩展多用户
+- **push**：`POST /api/sync` 携带本地变更行（id + updatedAt + data）；服务端按 (user, table, id) upsert，**仅当来行 updatedAt 更新时覆盖**（last-write-wins per row）
+- **pull**：同一响应返回 `updated_at > since` 的变更行（含墓碑）+ 服务器时间；客户端按 id 合并进本地状态
+- **多账户**：注册/登录（密码 bcrypt）→ JWT token；数据按 user_id 隔离；App 退出登录清空本机数据（云端保留）
+- 客户端可靠性设计（踩坑后加固）：
+  - 变更队列持久化到 `settings.server.queue`（App 被杀不丢推送）
+  - 首次同步**先拉取后推送**（本地默认数据不会覆盖服务器）
+  - 墓碑 LWW：本地行比墓碑新时不删除，推送复活
+  - 双设备自动记账去重：同月同 `autoSource` 只保留最早一条
+  - `settings` 行整行覆盖 + 更新时间戳持久化
+  - pull 合并仅行覆盖，不触发记账联动扣款
 
-### 11.3 服务端（S1）
+### 11.3 服务端（S1 ✅）
 
 ```
 server/
-├── src/index.js          # Fastify 入口（路由/鉴权/静态健康检查）
-├── src/db.js             # better-sqlite3 初始化与建表
-├── src/auth.js           # 注册/登录/JWT
-└── src/sync.js           # /api/sync 合并逻辑
-├── data/finance.db       # SQLite 数据文件（自动生成）
-├── ecosystem/deploy.md   # 部署手册：zip 上传 → systemd → Caddy 反代
-└── package.json
+├── src/index.js          # Fastify 入口（路由/鉴权/健康检查，启动时校验 MySQL 连通）
+├── src/db.js             # mysql2 连接池 + 自动建表（users/rows）+ 事务辅助
+├── src/auth.js           # 注册/登录/JWT（bcrypt，账号入 MySQL）
+├── src/sync.js           # /api/sync 条目级合并（事务内 upsert + 增量 pull）
+├── scripts/seed-server.mjs   # 种子数据导入指定账号（登录→不存在自动注册→全量推送）
+├── deploy/pack.ps1       # 打包 zip（排除 node_modules/data）
+├── deploy/DEPLOY.md      # 部署手册（Rocky9 + 宝塔：建库 → 上传 zip → PM2 → 环境变量）
+└── package.json          # fastify + @fastify/jwt + bcryptjs + mysql2
 ```
 
-部署（香港服务器）：zip 上传解压 → `npm ci --omit=dev` → systemd 常驻 → Caddy 反代 443（需一个域名签 Let's Encrypt 证书；App 端 HTTPS 强制）
+部署要点（详见 `server/deploy/DEPLOY.md`）：宝塔建库 `zhaiwu`(utf8mb4) → 上传 zip 解压 → `npm install --omit=dev` → PM2 启动时内联环境变量（`JWT_SECRET` 随机、`DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASS`）→ `pm2 save` + `pm2 startup` 开机自启 → 宝塔/安全组放行 3000。
 
-### 11.4 客户端接入（S2）
+### 11.4 客户端接入（S2 ✅）
 
-- `api.js` 增加同步层：本地写路径不变（Rust state.json 仍是离线真相源），行级变更记入本地 `changes` 队列
-- App 启动联网时 push+pull 一轮；防抖保存后增量 push
-- 「我的」页新增服务器配置卡：服务器地址 / 登录 / 上次同步时间 / 手动立即同步
+- `@tauri-apps/plugin-http`（Rust reqwest）：支持 `http://` 明文地址，绕过 Android WebView cleartext 限制；capabilities 显式放行服务器地址
+- `api.js`：`serverPost()` 封装（浏览器开发降级 window.fetch）
+- `store.js`：行级变更队列（快照 diff 自动捕获增/改/删）+ `syncNow()`（push+pull）+ LWW 合并 + 墓碑删除
+- 「我的 → 数据备份与同步」卡片：登录/注册新账号、同步状态与上次同步时间、自动同步开关、立即同步、退出登录（清空本机）、JSON 导出/导入、CSV 导入；服务器地址固定内置不显示
+- 服务器数据初始化：`node server/scripts/seed-server.mjs`（登录指定账号→不存在自动注册→全量推送）
 
-### 11.5 iOS 端（S3）
+### 11.5 iOS 端（S3，待做）
 
 - **构建**：Windows 无法出 ipa（Tauri iOS 需 macOS/Xcode），改用 GitHub Actions `macos-latest` 云构建，仓库打 tag 自动产出 ipa（需 Apple 开发者账号 ¥688/年 做 TestFlight 分发；免费证书侧载 7 天过期）
 - **定时记账**：Kotlin 闹钟替换为 UNUserNotificationCenter 本地通知（Tauri iOS 插件），确认/自动落账逻辑复用 Rust 调度器
+- **同步**：同一套 Vue/Rust 同步层直接可用
 
-### 11.6 里程碑
+### 11.6 里程碑（S1、S2 已完成并验证）
 
-| 阶段 | 内容 | 验收标准 |
-|------|------|----------|
-| **S1 服务端** | Fastify + SQLite + 鉴权 + /api/sync + 部署脚本与手册 | 服务器上 curl 登录/同步跑通，数据落库 |
-| **S2 安卓接入** | api.js 同步层 + 变更队列 + 我的页服务器配置 UI | APK 与浏览器端数据互通，断网离线记账恢复联网自动补同步 |
-| **S3 iOS 端** | GitHub Actions macos 云构建 ipa + iOS 本地通知插件 | TestFlight/侧载可安装，工资提醒可用 |
+| 阶段 | 内容 | 状态 |
+|------|------|------|
+| **S1 服务端** | Fastify + MySQL 多账户 + /api/sync + 部署手册 | ✅ 已上线（PM2 守护） |
+| **S2 安卓接入** | 同步层 + 变更队列持久化 + LWW/墓碑/去重 + 登录 UI | ✅ 已交付签名 APK |
+| **S3 iOS 端** | GitHub Actions macos 云构建 ipa + iOS 本地通知插件 | ⏳ 待做（后期另一台 Mac 处理） |
 

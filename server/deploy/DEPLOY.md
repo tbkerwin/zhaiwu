@@ -176,8 +176,8 @@ curl -X POST http://<SERVER_IP>:3000/api/sync \
 **导入初始账本到指定账号**（在开发机执行，账号不存在会自动创建）：
 
 ```powershell
-node server/scripts/seed-server.mjs http://<SERVER_IP>:3000
-# 当前配置：账号 kerwin / 密码 kerwin20，写入种子债务数据（12 笔债务 + 3 卡 + 1 应收 + 设置）
+node server/scripts/seed-server.mjs http://<SERVER_IP>:3000 <用户名> <密码>
+# 登录指定账号（不存在自动注册），把种子数据写入该账号云端
 ```
 
 > ⚠️ 当前无域名走 HTTP 明文：token 与数据在公网裸传。记账数据风险可接受，但建议尽早按 §9 绑域名上 HTTPS。

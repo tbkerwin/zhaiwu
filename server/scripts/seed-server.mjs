@@ -1,8 +1,8 @@
 // ============================================
 // 把种子数据（src-tauri/seed/seed-2026-12-12.json）上传到同步服务器，
-// 作为内置账号（zhaiwu）的云端初始数据。
-// 用法：node scripts/seed-server.mjs [服务器地址]
-// 默认地址：http://156.233.228.231:3000
+// 作为指定账号的云端初始数据。
+// 用法：node scripts/seed-server.mjs <服务器地址> <用户名> <密码>
+// 例如：node scripts/seed-server.mjs http://<服务器IP>:3000 myuser mypass
 // 幂等：同一行重复上传按 updatedAt 比较，不会产生重复
 // ============================================
 
@@ -10,9 +10,11 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const BASE = (process.argv[2] || 'http://156.233.228.231:3000').replace(/\/+$/, '')
-const USER = 'kerwin'
-const PASS = 'kerwin20'
+const [BASE = '', USER = '', PASS = ''] = process.argv.slice(2)
+if (!BASE || !USER || !PASS) {
+  console.error('用法：node scripts/seed-server.mjs <服务器地址> <用户名> <密码>')
+  process.exit(1)
+}
 
 const seedPath = join(dirname(fileURLToPath(import.meta.url)), '../../src-tauri/seed/seed-2026-12-12.json')
 const seed = JSON.parse(readFileSync(seedPath, 'utf8'))
