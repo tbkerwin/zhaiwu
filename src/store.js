@@ -41,8 +41,9 @@ function ensureV8Fields() {
   if (!s.theme) s.theme = 'auto'
   if (typeof s.privacyMask !== 'boolean') s.privacyMask = false
   if (!s.backup) s.backup = { autoEnabled: false, lastBackup: null }
-  if (!s.server) s.server = { url: DEFAULT_SYNC_URL, username: '', token: '', boundUrl: '', lastSync: null, since: 0, autoSync: true }
+  if (!s.server) s.server = { url: DEFAULT_SYNC_URL, username: '', token: '', boundUrl: '', lastSync: null, since: 0, settingsUpdatedAt: 0, autoSync: true }
   if (!s.server.url) s.server.url = DEFAULT_SYNC_URL
+  if (typeof s.server.settingsUpdatedAt !== 'number') s.server.settingsUpdatedAt = 0
   migrateFixedFeesToDeductions()
   migrateLoanPrincipals()
 }
@@ -727,7 +728,7 @@ export const syncStatus = reactive({ busy: false, error: null })
 let rowSnapshot = null      // 各表行快照：Map(id -> JSON 字符串)
 let syncQueue = []          // 待推送变更 [{table,id,data,updatedAt,deleted}]
 let autoSyncTimer = null
-let settingsUpdatedAt = 0   // settings 行的本地 updatedAt（仅内存，远端始终可覆盖）
+// settings 行的本地 updatedAt（持久化在 settings.server.settingsUpdatedAt，跨重启保持 LWW 正确）
 
 function tableRows(table) {
   if (table === 'settings') return null
@@ -766,7 +767,7 @@ function queueDirtyRows() {
     if (table === 'settings') {
       const key = JSON.stringify(settingsData())
       if (prev.get('main') !== key) {
-        settingsUpdatedAt = now
+        state.settings.server.settingsUpdatedAt = now
         syncQueue.push({ table, id: 'main', data: JSON.parse(key), updatedAt: now, deleted: false })
         prev.set('main', key)
       }
@@ -793,37 +794,18 @@ function queueDirtyRows() {
   }
 }
 
-/** 首次同步：全量推送（为旧行补 updatedAt 戳） */
-function allRowsAsChanges() {
-  const now = Date.now()
-  const changes = []
-  for (const table of SYNC_TABLES) {
-    if (table === 'settings') {
-      settingsUpdatedAt = now
-      changes.push({ table, id: 'main', data: settingsData(), updatedAt: now, deleted: false })
-      continue
-    }
-    for (const row of tableRows(table) || []) {
-      if (!row || row.id == null) continue
-      row.updatedAt = now
-      changes.push({ table, id: String(row.id), data: JSON.parse(JSON.stringify(row)), updatedAt: now, deleted: false })
-    }
-  }
-  return changes
-}
-
 /** 服务端 pull 行合并进本地 state（仅行覆盖，不触发联动扣款） */
 function mergePulledRows(rows) {
   for (const r of rows) {
     if (!r || !SYNC_TABLES.includes(r.table) || r.id == null) continue
     if (r.table === 'settings') {
       if (r.deleted) continue
-      if ((r.updatedAt || 0) > settingsUpdatedAt) {
+      if ((r.updatedAt || 0) > (state.settings.server.settingsUpdatedAt || 0)) {
         const keepServer = state.settings.server
         const data = typeof r.data === 'object' && r.data ? r.data : {}
         Object.keys(data).forEach(k => { if (k !== 'server') state.settings[k] = data[k] })
         state.settings.server = keepServer
-        settingsUpdatedAt = r.updatedAt
+        state.settings.server.settingsUpdatedAt = r.updatedAt || 0
       }
       continue
     }
@@ -850,18 +832,41 @@ export async function syncNow() {
   if (syncStatus.busy) return
   syncStatus.busy = true
   syncStatus.error = null
+  const url = srv.url.replace(/\/+$/, '') + '/api/sync'
   try {
-    const firstSync = !srv.lastSync
-    const changes = firstSync ? allRowsAsChanges() : syncQueue
-    if (!firstSync) syncQueue = []
+    if (!srv.lastSync) {
+      // 首次同步：先只拉取，让服务器数据水合本地（全新安装的本地默认数据
+      // 时间戳较新，直接推送会把服务器数据覆盖成默认值），再对比出真实本地
+      // 增量（本地有而服务器没有的行）推送
+      const pullRes = await serverPost(url, { changes: [], since: Number(srv.since) || 0 }, srv.token)
+      mergePulledRows(pullRes.rows || [])
+      srv.since = pullRes.serverTime
+      srv.lastSync = new Date().toISOString()
+      rowSnapshot = snapshotTables()
+      queueDirtyRows()
+      const local = syncQueue
+      syncQueue = []
+      if (local.length) {
+        let pushRes
+        try {
+          pushRes = await serverPost(url, { changes: local, since: srv.since }, srv.token)
+        } catch (e) {
+          syncQueue = local.concat(syncQueue)
+          throw e
+        }
+        mergePulledRows(pushRes.rows || [])
+        srv.since = pushRes.serverTime
+        rowSnapshot = snapshotTables()
+      }
+      return
+    }
+    const changes = syncQueue
+    syncQueue = []
     let res
     try {
-      res = await serverPost(srv.url.replace(/\/+$/, '') + '/api/sync', {
-        changes,
-        since: Number(srv.since) || 0
-      }, srv.token)
+      res = await serverPost(url, { changes, since: Number(srv.since) || 0 }, srv.token)
     } catch (e) {
-      if (!firstSync && changes.length) syncQueue = changes.concat(syncQueue)
+      if (changes.length) syncQueue = changes.concat(syncQueue)
       throw e
     }
     mergePulledRows(res.rows || [])
