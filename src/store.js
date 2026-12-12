@@ -41,7 +41,7 @@ function ensureV8Fields() {
   if (!s.theme) s.theme = 'auto'
   if (typeof s.privacyMask !== 'boolean') s.privacyMask = false
   if (!s.backup) s.backup = { autoEnabled: false, lastBackup: null }
-  if (!s.server) s.server = { url: DEFAULT_SYNC_URL, username: '', token: '', lastSync: null, since: 0, autoSync: true }
+  if (!s.server) s.server = { url: DEFAULT_SYNC_URL, username: '', token: '', boundUrl: '', lastSync: null, since: 0, autoSync: true }
   if (!s.server.url) s.server.url = DEFAULT_SYNC_URL
   migrateFixedFeesToDeductions()
   migrateLoanPrincipals()
@@ -112,11 +112,11 @@ export async function initStore() {
     ensureV8Fields()
   }
   hydrated = true
-  // S2：初始化同步行快照（水合后才开始追踪变更），已登录且开启自动同步时静默拉取
+  // S2：初始化同步行快照（水合后才开始追踪变更）；免注册模式，打开 App 自动登录并同步
   rowSnapshot = snapshotTables()
   const srv = state.settings.server
-  if (srv && srv.token && srv.autoSync !== false) {
-    setTimeout(() => syncNow().catch(e => console.error('自动同步失败：', e)), 2000)
+  if (srv.autoSync !== false) {
+    setTimeout(() => autoSync().catch(e => console.error('自动同步失败：', errMsg(e))), 1500)
   }
   // M5：消费通知确认结果 + 下发当日规则（仅 Tauri 环境）
   if (isTauri) {
@@ -869,20 +869,20 @@ export async function syncNow() {
     srv.lastSync = new Date().toISOString()
     rowSnapshot = snapshotTables()
   } catch (e) {
-    syncStatus.error = e.message
+    syncStatus.error = errMsg(e)
     throw e
   } finally {
     syncStatus.busy = false
   }
 }
 
-/** 自动同步：队列非空时 3 秒防抖触发 */
+/** 自动同步：队列非空时 3 秒防抖触发（含自动登录） */
 function scheduleAutoSync() {
   const srv = state.settings.server
-  if (!srv || !srv.token || srv.autoSync === false || syncQueue.length === 0) return
+  if (!srv || srv.autoSync === false || syncQueue.length === 0) return
   clearTimeout(autoSyncTimer)
   autoSyncTimer = setTimeout(() => {
-    syncNow().catch(e => console.error('自动同步失败：', e))
+    autoSync().catch(e => console.error('自动同步失败：', errMsg(e)))
   }, 3000)
 }
 
@@ -892,36 +892,49 @@ function normalizeServerUrl(url) {
   return u
 }
 
-function applyServerAuth(url, username, token) {
+function applyServerAuth(url, token) {
   const srv = state.settings.server
   srv.url = url
-  srv.username = username
+  srv.username = SYNC_USERNAME
   srv.token = token
+  srv.boundUrl = url
   srv.lastSync = null
   srv.since = 0
   rowSnapshot = snapshotTables()
 }
 
-export async function serverRegister(url, username, password) {
-  const base = normalizeServerUrl(url)
-  if (!base) throw new Error('请填写服务器地址')
-  const res = await serverPost(base + '/api/register', { username, password })
-  applyServerAuth(base, username, res.token)
-  return res
-}
+// 免注册单用户模式：账号内置，首次自动注册，之后自动登录
+const SYNC_USERNAME = 'zhaiwu'
+const SYNC_PASSWORD = 'zhaiwu2026sync'
 
-export async function serverLogin(url, username, password) {
-  const base = normalizeServerUrl(url)
-  if (!base) throw new Error('请填写服务器地址')
-  const res = await serverPost(base + '/api/login', { username, password })
-  applyServerAuth(base, username, res.token)
-  return res
-}
-
-/** 退出登录：清空 token，保留本机数据 */
-export function serverLogout() {
+/** 确保 token 可用：无 token / 服务器地址变更时自动登录（账号不存在则先注册） */
+async function ensureSyncAuth() {
   const srv = state.settings.server
-  srv.token = ''
-  srv.lastSync = null
-  srv.since = 0
+  const base = normalizeServerUrl(srv.url)
+  if (!base) throw new Error('未配置服务器地址')
+  if (srv.token && srv.boundUrl === base) return
+  try {
+    const res = await serverPost(base + '/api/login', { username: SYNC_USERNAME, password: SYNC_PASSWORD })
+    applyServerAuth(base, res.token)
+  } catch (e) {
+    try {
+      const reg = await serverPost(base + '/api/register', { username: SYNC_USERNAME, password: SYNC_PASSWORD })
+      applyServerAuth(base, reg.token)
+    } catch (e2) {
+      // 账号已存在（409）等场景，再试一次登录
+      const res = await serverPost(base + '/api/login', { username: SYNC_USERNAME, password: SYNC_PASSWORD })
+      applyServerAuth(base, res.token)
+    }
+  }
+}
+
+/** 自动同步入口：自动登录 + 推拉（UI「立即同步」按钮也走这里） */
+export async function autoSync() {
+  await ensureSyncAuth()
+  await syncNow()
+}
+
+/** 兼容插件层抛出的非 Error 异常（Tauri invoke 拒绝时可能为字符串） */
+export function errMsg(e) {
+  return e && e.message ? e.message : String(e)
 }
