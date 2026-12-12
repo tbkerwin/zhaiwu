@@ -139,6 +139,7 @@ fn prune_backups(dir: &PathBuf) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_http::init())
         .manage(storage::StateMutex(std::sync::Mutex::new(())))
         .invoke_handler(tauri::generate_handler![
             load_state,

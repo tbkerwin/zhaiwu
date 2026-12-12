@@ -19,7 +19,7 @@ import {
   buildMonthlyPlan,
   buildMonthTimelines
 } from './lib/data'
-import { loadState, saveState, writeAlarmConfig, readPendingActions, exportBackup, listBackups, restoreBackup, isTauri } from './lib/api'
+import { loadState, saveState, writeAlarmConfig, readPendingActions, exportBackup, listBackups, restoreBackup, serverPost, isTauri } from './lib/api'
 import { applyEntryEffects, genEntryId } from './lib/ledger'
 
 // 同步初始化默认值（保证组件 setup 时可安全读取）
@@ -41,6 +41,7 @@ function ensureV8Fields() {
   if (!s.theme) s.theme = 'auto'
   if (typeof s.privacyMask !== 'boolean') s.privacyMask = false
   if (!s.backup) s.backup = { autoEnabled: false, lastBackup: null }
+  if (!s.server) s.server = { url: '', username: '', token: '', lastSync: null, since: 0, autoSync: true }
   migrateFixedFeesToDeductions()
   migrateLoanPrincipals()
 }
@@ -110,6 +111,12 @@ export async function initStore() {
     ensureV8Fields()
   }
   hydrated = true
+  // S2：初始化同步行快照（水合后才开始追踪变更），已登录且开启自动同步时静默拉取
+  rowSnapshot = snapshotTables()
+  const srv = state.settings.server
+  if (srv && srv.token && srv.autoSync !== false) {
+    setTimeout(() => syncNow().catch(e => console.error('自动同步失败：', e)), 2000)
+  }
   // M5：消费通知确认结果 + 下发当日规则（仅 Tauri 环境）
   if (isTauri) {
     await applyPendingActions().catch(e => console.error('待落账处理失败：', e))
@@ -128,6 +135,9 @@ watch(state, () => {
     })
     // 设置变化后同步当日闹钟配置
     publishTodayAlarmConfig().catch(() => {})
+    // S2：比对行快照，把变更行加入待同步队列
+    queueDirtyRows()
+    scheduleAutoSync()
   }, 500)
 }, { deep: true })
 
@@ -699,4 +709,218 @@ export async function forceUpdate() {
   const url = new URL(location.href)
   url.searchParams.set('t', Date.now())
   location.replace(url.toString())
+}
+
+// ============================================
+// S2 服务器同步：行级变更队列 + last-write-wins 合并
+// 可同步表：debts / cards / receivables / ledger_entries / settings（单行 main）
+// 合并规则：updatedAt 大者胜；删除走墓碑（deleted=true）
+// 注意：pull 合并仅做行覆盖，不做 applyEntryEffects（余额由各端本地记录推导）
+// ============================================
+
+const SYNC_TABLES = ['debts', 'cards', 'receivables', 'ledger_entries', 'settings']
+
+// 同步状态（供 UI 读取）
+export const syncStatus = reactive({ busy: false, error: null })
+
+let rowSnapshot = null      // 各表行快照：Map(id -> JSON 字符串)
+let syncQueue = []          // 待推送变更 [{table,id,data,updatedAt,deleted}]
+let autoSyncTimer = null
+let settingsUpdatedAt = 0   // settings 行的本地 updatedAt（仅内存，远端始终可覆盖）
+
+function tableRows(table) {
+  if (table === 'settings') return null
+  if (table === 'ledger_entries') return state.ledger.entries
+  return state[table]
+}
+
+/** settings 推送数据：剔除 server 连接信息（since/lastSync 不跨设备共享，token 各端自行登录） */
+function settingsData() {
+  const { server, ...rest } = JSON.parse(JSON.stringify(state.settings))
+  return rest
+}
+
+function snapshotTables() {
+  const snap = {}
+  for (const table of SYNC_TABLES) {
+    const m = new Map()
+    if (table === 'settings') {
+      m.set('main', JSON.stringify(settingsData()))
+    } else {
+      for (const row of tableRows(table) || []) {
+        if (row && row.id != null) m.set(String(row.id), JSON.stringify(row))
+      }
+    }
+    snap[table] = m
+  }
+  return snap
+}
+
+/** 比对快照，把新增/修改/删除行加入待推送队列（含水合后整体替换场景） */
+function queueDirtyRows() {
+  if (!rowSnapshot) return
+  const now = Date.now()
+  for (const table of SYNC_TABLES) {
+    const prev = rowSnapshot[table]
+    if (table === 'settings') {
+      const key = JSON.stringify(settingsData())
+      if (prev.get('main') !== key) {
+        settingsUpdatedAt = now
+        syncQueue.push({ table, id: 'main', data: JSON.parse(key), updatedAt: now, deleted: false })
+        prev.set('main', key)
+      }
+      continue
+    }
+    const arr = tableRows(table) || []
+    const seen = new Set()
+    for (const row of arr) {
+      if (!row || row.id == null) continue
+      const id = String(row.id)
+      seen.add(id)
+      if (prev.get(id) !== JSON.stringify(row)) {
+        row.updatedAt = now
+        syncQueue.push({ table, id, data: JSON.parse(JSON.stringify(row)), updatedAt: now, deleted: false })
+        prev.set(id, JSON.stringify(row))
+      }
+    }
+    for (const id of [...prev.keys()]) {
+      if (!seen.has(id)) {
+        syncQueue.push({ table, id, data: null, updatedAt: now, deleted: true })
+        prev.delete(id)
+      }
+    }
+  }
+}
+
+/** 首次同步：全量推送（为旧行补 updatedAt 戳） */
+function allRowsAsChanges() {
+  const now = Date.now()
+  const changes = []
+  for (const table of SYNC_TABLES) {
+    if (table === 'settings') {
+      settingsUpdatedAt = now
+      changes.push({ table, id: 'main', data: settingsData(), updatedAt: now, deleted: false })
+      continue
+    }
+    for (const row of tableRows(table) || []) {
+      if (!row || row.id == null) continue
+      row.updatedAt = now
+      changes.push({ table, id: String(row.id), data: JSON.parse(JSON.stringify(row)), updatedAt: now, deleted: false })
+    }
+  }
+  return changes
+}
+
+/** 服务端 pull 行合并进本地 state（仅行覆盖，不触发联动扣款） */
+function mergePulledRows(rows) {
+  for (const r of rows) {
+    if (!r || !SYNC_TABLES.includes(r.table) || r.id == null) continue
+    if (r.table === 'settings') {
+      if (r.deleted) continue
+      if ((r.updatedAt || 0) > settingsUpdatedAt) {
+        const keepServer = state.settings.server
+        const data = typeof r.data === 'object' && r.data ? r.data : {}
+        Object.keys(data).forEach(k => { if (k !== 'server') state.settings[k] = data[k] })
+        state.settings.server = keepServer
+        settingsUpdatedAt = r.updatedAt
+      }
+      continue
+    }
+    const arr = tableRows(r.table)
+    if (!arr) continue
+    const idx = arr.findIndex(x => x && String(x.id) === String(r.id))
+    if (r.deleted) {
+      if (idx >= 0) arr.splice(idx, 1)
+    } else if (!r.data || typeof r.data !== 'object') {
+      continue
+    } else if (idx < 0) {
+      arr.push({ ...r.data })
+    } else if ((arr[idx].updatedAt || 0) < (r.updatedAt || 0)) {
+      arr[idx] = { ...r.data }
+    }
+  }
+}
+
+/** 立即同步：推送本地变更 + 拉取远端变更（手动按钮与自动同步共用） */
+export async function syncNow() {
+  const srv = state.settings.server
+  if (!srv || !srv.token) throw new Error('请先登录同步账号')
+  if (!srv.url) throw new Error('请先填写服务器地址')
+  if (syncStatus.busy) return
+  syncStatus.busy = true
+  syncStatus.error = null
+  try {
+    const firstSync = !srv.lastSync
+    const changes = firstSync ? allRowsAsChanges() : syncQueue
+    if (!firstSync) syncQueue = []
+    let res
+    try {
+      res = await serverPost(srv.url.replace(/\/+$/, '') + '/api/sync', {
+        changes,
+        since: Number(srv.since) || 0
+      }, srv.token)
+    } catch (e) {
+      if (!firstSync && changes.length) syncQueue = changes.concat(syncQueue)
+      throw e
+    }
+    mergePulledRows(res.rows || [])
+    srv.since = res.serverTime
+    srv.lastSync = new Date().toISOString()
+    rowSnapshot = snapshotTables()
+  } catch (e) {
+    syncStatus.error = e.message
+    throw e
+  } finally {
+    syncStatus.busy = false
+  }
+}
+
+/** 自动同步：队列非空时 3 秒防抖触发 */
+function scheduleAutoSync() {
+  const srv = state.settings.server
+  if (!srv || !srv.token || srv.autoSync === false || syncQueue.length === 0) return
+  clearTimeout(autoSyncTimer)
+  autoSyncTimer = setTimeout(() => {
+    syncNow().catch(e => console.error('自动同步失败：', e))
+  }, 3000)
+}
+
+function normalizeServerUrl(url) {
+  let u = String(url || '').trim().replace(/\/+$/, '')
+  if (u && !/^https?:\/\//.test(u)) u = 'http://' + u
+  return u
+}
+
+function applyServerAuth(url, username, token) {
+  const srv = state.settings.server
+  srv.url = url
+  srv.username = username
+  srv.token = token
+  srv.lastSync = null
+  srv.since = 0
+  rowSnapshot = snapshotTables()
+}
+
+export async function serverRegister(url, username, password) {
+  const base = normalizeServerUrl(url)
+  if (!base) throw new Error('请填写服务器地址')
+  const res = await serverPost(base + '/api/register', { username, password })
+  applyServerAuth(base, username, res.token)
+  return res
+}
+
+export async function serverLogin(url, username, password) {
+  const base = normalizeServerUrl(url)
+  if (!base) throw new Error('请填写服务器地址')
+  const res = await serverPost(base + '/api/login', { username, password })
+  applyServerAuth(base, username, res.token)
+  return res
+}
+
+/** 退出登录：清空 token，保留本机数据 */
+export function serverLogout() {
+  const srv = state.settings.server
+  srv.token = ''
+  srv.lastSync = null
+  srv.since = 0
 }

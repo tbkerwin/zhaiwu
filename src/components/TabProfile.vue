@@ -141,6 +141,59 @@
       </div>
     </div>
 
+    <!-- 服务器同步（S2） -->
+    <div class="card">
+      <div class="section-title">☁️ 服务器同步</div>
+      <template v-if="!srv.token">
+        <div class="field">
+          <label>服务器地址</label>
+          <input v-model="srvForm.url" type="url" inputmode="url" placeholder="例如：http://1.2.3.4:3000">
+        </div>
+        <div class="field">
+          <label>用户名</label>
+          <input v-model="srvForm.username" type="text" autocomplete="username">
+        </div>
+        <div class="field">
+          <label>密码（至少 6 位）</label>
+          <input v-model="srvForm.password" type="password" autocomplete="current-password">
+        </div>
+        <div class="seg-row">
+          <button class="seg-btn" :disabled="syncStatus.busy" @click="onRegister">注册并绑定</button>
+          <button class="seg-btn" :disabled="syncStatus.busy" @click="onLogin">登录</button>
+        </div>
+        <div class="muted" style="margin-top: 6px">
+          首次使用请「注册并绑定」；另一台设备用同一账号「登录」后点「立即同步」即可双向同步
+        </div>
+      </template>
+      <template v-else>
+        <div class="card-row">
+          <span class="row-label">账号</span>
+          <span class="row-value">{{ srv.username }}</span>
+        </div>
+        <div class="card-row">
+          <span class="row-label">服务器</span>
+          <span class="row-value" style="font-size: 13px">{{ srv.url }}</span>
+        </div>
+        <div class="card-row">
+          <span class="row-label">上次同步</span>
+          <span class="row-value">{{ srv.lastSync ? lastSyncLabel(srv.lastSync) : '从未同步' }}</span>
+        </div>
+        <div class="card-row">
+          <div>
+            <div class="row-label">自动同步</div>
+            <div class="muted" style="font-size: 12px; margin-top: 2px">数据变化后数秒内自动推拉</div>
+          </div>
+          <button class="seg-btn" :class="{ active: srv.autoSync !== false }" @click="toggleAutoSync">
+            {{ srv.autoSync !== false ? '已开启' : '已关闭' }}
+          </button>
+        </div>
+        <button class="btn btn-primary" :disabled="syncStatus.busy" @click="onSyncNow">
+          {{ syncStatus.busy ? '同步中…' : '立即同步' }}
+        </button>
+        <button class="btn btn-secondary" @click="onLogout">退出登录（保留本机数据）</button>
+      </template>
+    </div>
+
     <!-- 数据管理 -->
     <div class="card">
       <div class="section-title">数据管理</div>
@@ -174,7 +227,7 @@
       <div class="section-title">关于</div>
       <div class="muted">个人财务管家（离线记账 · 债务消除）</div>
       <div class="muted" style="margin-top: 4px">
-        所有数据仅保存在本机 App 私有目录，不上传任何服务器
+        数据默认仅保存在本机 App 私有目录；开启「服务器同步」后才会上传到你自行部署的同步服务器
       </div>
       <div class="muted" style="margin-top: 4px">版本 v3.0.0（Vue 3 + Tauri 2 + Rust）</div>
     </div>
@@ -271,7 +324,12 @@ import {
   decodeCsvFile,
   backupNow,
   getBackups,
-  restoreFromBackup
+  restoreFromBackup,
+  syncNow,
+  serverRegister,
+  serverLogin,
+  serverLogout,
+  syncStatus
 } from '../store'
 import { formatMoney } from '../lib/data'
 import { showToast } from '../lib/toast'
@@ -442,6 +500,70 @@ function saveSettingsForm() {
     startDate: form.startDate || state.settings.startDate
   })
   showToast('设置已保存')
+}
+
+// ===== 服务器同步（S2） =====
+const srv = state.settings.server
+const srvForm = reactive({
+  url: srv.url || '',
+  username: srv.username || '',
+  password: ''
+})
+
+async function onRegister() {
+  if (!srvForm.url.trim() || !srvForm.username.trim() || !srvForm.password) {
+    showToast('请填写服务器地址、用户名和密码')
+    return
+  }
+  try {
+    await serverRegister(srvForm.url, srvForm.username.trim(), srvForm.password)
+    showToast('注册成功，开始首次同步…')
+    await syncNow()
+    showToast('首次同步完成')
+  } catch (e) {
+    showToast('注册失败：' + e.message)
+  }
+}
+
+async function onLogin() {
+  if (!srvForm.url.trim() || !srvForm.username.trim() || !srvForm.password) {
+    showToast('请填写服务器地址、用户名和密码')
+    return
+  }
+  try {
+    await serverLogin(srvForm.url, srvForm.username.trim(), srvForm.password)
+    showToast('登录成功，开始同步…')
+    await syncNow()
+    showToast('同步完成')
+  } catch (e) {
+    showToast('登录失败：' + e.message)
+  }
+}
+
+async function onSyncNow() {
+  try {
+    await syncNow()
+    showToast('同步完成')
+  } catch (e) {
+    showToast('同步失败：' + e.message)
+  }
+}
+
+function toggleAutoSync() {
+  srv.autoSync = srv.autoSync === false
+}
+
+function onLogout() {
+  if (!confirm('退出后不再自动同步（本机数据保留），确定？')) return
+  serverLogout()
+  srvForm.password = ''
+  showToast('已退出登录')
+}
+
+function lastSyncLabel(iso) {
+  const d = new Date(iso)
+  const pad = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 // ===== 数据管理 =====

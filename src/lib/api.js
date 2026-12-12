@@ -98,3 +98,34 @@ export async function restoreBackup(name) {
   if (!isTauri) throw new Error('浏览器预览模式不支持从备份恢复')
   return await invoke('restore_backup', { name })
 }
+
+// ============================================
+// S2 服务器同步：POST JSON 请求
+// Tauri 端走 plugin-http（Rust reqwest 原生请求，支持 http 明文地址，
+// 绕过 Android WebView cleartext 限制）；浏览器开发降级 window.fetch
+// ============================================
+
+async function parseResponse(res) {
+  const text = await res.text()
+  let json = null
+  try {
+    json = text ? JSON.parse(text) : null
+  } catch {
+    // 非 JSON 响应（如网关错误页），保留 null
+  }
+  if (!res.ok) {
+    throw new Error((json && json.error) || `请求失败（HTTP ${res.status}）`)
+  }
+  return json
+}
+
+export async function serverPost(url, body, token) {
+  const headers = { 'Content-Type': 'application/json' }
+  if (token) headers.Authorization = `Bearer ${token}`
+  const opts = { method: 'POST', headers, body: JSON.stringify(body) }
+  if (isTauri) {
+    const { fetch: tFetch } = await import('@tauri-apps/plugin-http')
+    return await parseResponse(await tFetch(url, opts))
+  }
+  return await parseResponse(await fetch(url, opts))
+}

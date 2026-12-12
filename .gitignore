@@ -20,3 +20,8 @@ dist/
 # Rust
 src-tauri/target/
 src-tauri/gen/
+
+# 同步服务器
+server/data/
+server/deploy/*.zip
+server/deploy/_stage/

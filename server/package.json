@@ -1,0 +1,19 @@
+{
+  "name": "zhaiwu-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "个人财务管家同步服务器（Fastify + SQLite）",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@fastify/jwt": "^9.0.4",
+    "bcryptjs": "^2.4.3",
+    "fastify": "^5.3.3"
+  }
+}
