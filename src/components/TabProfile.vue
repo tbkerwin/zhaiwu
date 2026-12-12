@@ -1,8 +1,74 @@
 <template>
   <div class="page">
+    <!-- 数据备份与同步（登录多账户 + 导入导出） -->
+    <div class="card">
+      <div class="section-title">数据备份与同步</div>
+
+      <template v-if="!srv.token">
+        <div class="field">
+          <label>服务器地址</label>
+          <input v-model="srvForm.url" type="url" inputmode="url" :placeholder="DEFAULT_SYNC_URL">
+        </div>
+        <div class="field">
+          <label>用户名</label>
+          <input v-model="srvForm.username" type="text" autocomplete="username">
+        </div>
+        <div class="field">
+          <label>密码（至少 6 位）</label>
+          <input v-model="srvForm.password" type="password" autocomplete="current-password">
+        </div>
+        <div class="seg-row">
+          <button class="seg-btn" :disabled="syncStatus.busy" @click="onLogin">登录</button>
+          <button class="seg-btn" :disabled="syncStatus.busy" @click="onRegister">注册新账号</button>
+        </div>
+        <div class="muted" style="margin: 6px 0 14px">
+          登录后自动双向同步，不同账号数据相互独立
+        </div>
+      </template>
+      <template v-else>
+        <div class="card-row">
+          <div>
+            <div class="row-label">{{ srv.username }}{{ syncStatus.busy ? ' · 正在同步…' : syncStatus.error ? ' · 同步失败' : srv.lastSync ? ' · 已连接' : '' }}</div>
+            <div class="muted" style="font-size: 12px; margin-top: 2px">
+              {{ syncStatus.busy ? '推拉数据中，请稍候' : syncStatus.error ? syncStatus.error : srv.lastSync ? '上次同步 ' + lastSyncLabel(srv.lastSync) : '数据变化后自动推拉，也可手动同步' }}
+            </div>
+          </div>
+          <button class="seg-btn" style="flex: none; width: auto; padding: 8px 16px" :class="{ active: srv.autoSync !== false }" @click="toggleAutoSync">
+            {{ srv.autoSync !== false ? '自动开' : '自动关' }}
+          </button>
+        </div>
+        <button class="btn btn-primary" :disabled="syncStatus.busy" @click="onSyncNow">立即同步</button>
+        <button class="btn btn-secondary" @click="onLogout">退出登录（保留本机数据）</button>
+        <div style="border-top: 1px solid var(--line); margin: 14px 0"></div>
+      </template>
+
+      <div style="border-top: 1px solid var(--line); padding-top: 14px">
+        <button class="btn btn-secondary" @click="exportJSON">导出数据（JSON）</button>
+        <button class="btn btn-secondary" @click="csvInput.click()">导入债务总账本（CSV）</button>
+        <button class="btn btn-secondary" @click="fileInput.click()">导入数据（JSON，全量覆盖）</button>
+      </div>
+      <input
+        ref="fileInput"
+        type="file"
+        accept=".json"
+        style="display: none"
+        @change="onImport"
+      >
+      <input
+        ref="csvInput"
+        type="file"
+        accept=".csv"
+        style="display: none"
+        @change="onImportCsv"
+      >
+      <div class="muted" style="margin-top: 6px">
+        导出/导入只作用于当前登录账号的数据；CSV 需包含表头：债务名称 / 类型 / 剩余本金 / 剩余期数 / 每期还款 / 扣款日
+      </div>
+    </div>
+
     <!-- 外观与隐私（M6） -->
     <div class="card">
-      <div class="section-title">🎨 外观与隐私</div>
+      <div class="section-title">外观与隐私</div>
       <div class="field">
         <label>主题模式</label>
         <div class="seg-row">
@@ -22,8 +88,8 @@
             开启后所有金额自动打码，公共场合防偷窥
           </div>
         </div>
-        <button class="seg-btn" :class="{ active: state.settings.privacyMask }" @click="toggleMask">
-          {{ state.settings.privacyMask ? '已开启 🙈' : '已关闭 👁️' }}
+        <button class="seg-btn" style="flex: none; width: auto; padding: 8px 16px" :class="{ active: state.settings.privacyMask }" @click="toggleMask">
+          {{ state.settings.privacyMask ? '已开启' : '已关闭' }}
         </button>
       </div>
     </div>
@@ -31,8 +97,11 @@
     <!-- 固定扣费（M6：与自动扣款合并，统一管理 + 增删改） -->
     <div class="card">
       <div class="section-title">
-        <span>🔁 固定扣费（硬性支出）</span>
-        <button class="btn-link" @click="openFee()">+ 添加</button>
+        <span>固定扣费（硬性支出）</span>
+        <button class="btn-link" @click="openFee()">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: -2px"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          添加
+        </button>
       </div>
 
       <div v-if="feeList.length === 0" class="muted">暂无固定扣费</div>
@@ -46,13 +115,16 @@
       >
         <div class="item-head">
           <div class="item-main">
-            <div class="item-name">{{ r.name }}{{ r.enabled ? '' : '（已停用）' }}</div>
+            <div class="item-name">
+              {{ r.name }}
+              <span v-if="!r.enabled" class="muted" style="font-size: 11px; font-weight: 400">已停用</span>
+            </div>
             <div class="item-meta">
               每月 {{ r.day }} 日 · 从「{{ cardName(r.cardId) }}」扣 ·
               {{ r.needConfirm ? '通知确认后记账' : '自动记账' }}
             </div>
           </div>
-          <div class="item-value" style="color: #ef4d5a">-{{ fmt(r.amount) }}</div>
+          <div class="item-value red">-{{ fmt(r.amount) }}</div>
         </div>
       </div>
 
@@ -101,18 +173,21 @@
 
     <!-- 工资/定时收入设置（M5 接入自动记账） -->
     <div class="card">
-      <div class="section-title">💰 工资与定时收入</div>
+      <div class="section-title">工资与定时收入</div>
       <div v-if="salaryRules.length === 0" class="muted">暂无规则</div>
       <div v-for="r in salaryRules" :key="r.id" class="item" style="margin-bottom: 8px">
         <div class="item-head">
           <div class="item-main">
-            <div class="item-name">{{ r.name }}{{ r.enabled ? '' : '（已停用）' }}</div>
+            <div class="item-name">
+              {{ r.name }}
+              <span v-if="!r.enabled" class="muted" style="font-size: 11px; font-weight: 400">已停用</span>
+            </div>
             <div class="item-meta">
               每月 {{ r.payDay }} 日 · 发到「{{ cardName(r.cardId) }}」 ·
               {{ r.needConfirm ? '通知确认后记账' : '自动记账' }}
             </div>
           </div>
-          <div class="item-value">{{ fmt(r.amount) }}</div>
+          <div class="item-value green">{{ fmt(r.amount) }}</div>
         </div>
       </div>
       <div class="muted" style="margin-top: 6px">
@@ -122,7 +197,7 @@
 
     <!-- 联动设置（M4） -->
     <div class="card">
-      <div class="section-title">🔗 联动设置</div>
+      <div class="section-title">联动设置</div>
       <div class="field">
         <label>债务还款日联动模式</label>
         <select v-model="linkageForm.debtAutoRecord">
@@ -141,58 +216,6 @@
       </div>
     </div>
 
-    <!-- 服务器同步（免注册自动同步） -->
-    <div class="card">
-      <div class="section-title">☁️ 自动同步</div>
-      <div class="field">
-        <label>服务器地址（修改后点「立即同步」重新连接）</label>
-        <input v-model="srv.url" type="url" inputmode="url" :placeholder="DEFAULT_SYNC_URL">
-      </div>
-      <div class="card-row">
-        <div>
-          <div class="row-label">{{ syncStatus.busy ? '正在同步…' : syncStatus.error ? '同步失败' : srv.lastSync ? '已连接' : '待连接' }}</div>
-          <div class="muted" style="font-size: 12px; margin-top: 2px">
-            {{ syncStatus.busy ? '推拉数据中，请稍候' : syncStatus.error ? syncStatus.error : srv.lastSync ? '上次同步 ' + lastSyncLabel(srv.lastSync) : '打开 App 后自动连接并同步' }}
-          </div>
-        </div>
-        <button class="seg-btn" :class="{ active: srv.autoSync !== false }" @click="toggleAutoSync">
-          {{ srv.autoSync !== false ? '自动开' : '自动关' }}
-        </button>
-      </div>
-      <button class="btn btn-primary" :disabled="syncStatus.busy" @click="onSyncNow">立即同步</button>
-      <div class="muted" style="margin-top: 6px">
-        无需注册账号：App 使用内置身份自动连接，数据变化后数秒内自动推拉；换设备装同一 App 打开即自动同步
-      </div>
-    </div>
-
-    <!-- 数据管理 -->
-    <div class="card">
-      <div class="section-title">数据管理</div>
-      <button class="btn btn-secondary" @click="onBackupNow">立即备份（保留最近 10 份）</button>
-      <button class="btn btn-secondary" @click="openBackups">从备份恢复</button>
-      <button class="btn btn-secondary" @click="exportJSON">导出数据（JSON）</button>
-      <button class="btn btn-secondary" @click="csvInput.click()">导入债务总账本（CSV）</button>
-      <button class="btn btn-secondary" @click="fileInput.click()">导入数据（JSON，全量覆盖）</button>
-      <button class="btn btn-danger" @click="onReset">重置数据</button>
-      <input
-        ref="fileInput"
-        type="file"
-        accept=".json"
-        style="display: none"
-        @change="onImport"
-      >
-      <input
-        ref="csvInput"
-        type="file"
-        accept=".csv"
-        style="display: none"
-        @change="onImportCsv"
-      >
-      <div class="muted" style="margin-top: 6px">
-        CSV 需包含表头：债务名称 / 类型 / 剩余本金 / 剩余期数 / 每期还款 / 扣款日；支持 UTF-8 与 GBK 编码
-      </div>
-    </div>
-
     <!-- 关于 -->
     <div class="card">
       <div class="section-title">关于</div>
@@ -202,32 +225,6 @@
       </div>
       <div class="muted" style="margin-top: 4px">版本 v3.0.0（Vue 3 + Tauri 2 + Rust）</div>
     </div>
-
-    <!-- 备份恢复列表 -->
-    <BaseModal :open="backupsOpen" title="从备份恢复" @close="backupsOpen = false">
-      <div v-if="backupsLoading" class="muted">加载中…</div>
-      <div v-else-if="backups.length === 0" class="muted">暂无备份，请先「立即备份」</div>
-      <div
-        v-for="b in backups"
-        :key="b"
-        class="item"
-        style="margin-bottom: 8px"
-      >
-        <div class="item-head">
-          <div class="item-main">
-            <div class="item-icon">🗂️</div>
-            <div>
-              <div class="item-name">{{ backupLabel(b) }}</div>
-              <div class="item-meta">{{ b }}</div>
-            </div>
-          </div>
-          <button class="btn-link" @click="onRestore(b)">恢复</button>
-        </div>
-      </div>
-      <div class="muted" style="margin-top: 6px">
-        恢复会覆盖当前全部数据（债务/账本/卡片/设置），建议先「立即备份」
-      </div>
-    </BaseModal>
 
     <!-- 固定扣费编辑 -->
     <BaseModal
@@ -287,16 +284,15 @@ import {
   updateSettings,
   exportJSON,
   importJSON,
-  resetAll,
   forceUpdate,
   saveAutoDeduction,
   deleteAutoDeduction,
   importCsvDebts,
   decodeCsvFile,
-  backupNow,
-  getBackups,
-  restoreFromBackup,
-  autoSync,
+  syncNow,
+  serverLogin,
+  serverRegister,
+  serverLogout,
   syncStatus,
   errMsg
 } from '../store'
@@ -322,48 +318,65 @@ function toggleMask() {
   state.settings.privacyMask = !state.settings.privacyMask
 }
 
-// ===== 备份强化（M6） =====
-const backupsOpen = ref(false)
-const backups = ref([])
-const backupsLoading = ref(false)
+// ===== 数据备份与同步（登录多账户 + 导入导出） =====
+const srv = state.settings.server
+const srvForm = reactive({
+  url: srv.url || DEFAULT_SYNC_URL,
+  username: '',
+  password: ''
+})
 
-async function onBackupNow() {
+async function onLogin() {
   try {
-    const name = await backupNow()
-    showToast('已备份' + (name === 'browser-download' ? '（已下载 JSON）' : '：' + name))
+    await serverLogin(srvForm.url, srvForm.username, srvForm.password)
+    showToast('登录成功，开始同步…')
+    await syncNow()
+    showToast('同步完成')
   } catch (e) {
-    showToast('备份失败：' + e.message)
+    showToast('登录失败：' + errMsg(e))
   }
 }
 
-async function openBackups() {
-  backupsOpen.value = true
-  backupsLoading.value = true
-  try {
-    backups.value = await getBackups()
-  } catch (e) {
-    backups.value = []
+async function onRegister() {
+  if (!srvForm.password || srvForm.password.length < 6) {
+    showToast('密码至少 6 位')
+    return
   }
-  backupsLoading.value = false
+  try {
+    await serverRegister(srvForm.url, srvForm.username, srvForm.password)
+    showToast('注册成功，开始首次同步…')
+    await syncNow()
+    showToast('同步完成')
+  } catch (e) {
+    showToast('注册失败：' + errMsg(e))
+  }
 }
 
-function backupLabel(name) {
-  const m = name.match(/finance_(\d{10,})\.json/)
-  if (!m) return name
-  const d = new Date(parseInt(m[1], 10) * 1000)
+async function onSyncNow() {
+  try {
+    await syncNow()
+    showToast('同步完成')
+  } catch (e) {
+    showToast('同步失败：' + errMsg(e))
+  }
+}
+
+function toggleAutoSync() {
+  srv.autoSync = srv.autoSync === false
+}
+
+function onLogout() {
+  if (!confirm('退出后不再自动同步（本机数据保留），确定？')) return
+  serverLogout()
+  srvForm.username = ''
+  srvForm.password = ''
+  showToast('已退出登录')
+}
+
+function lastSyncLabel(iso) {
+  const d = new Date(iso)
   const pad = n => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-}
-
-async function onRestore(name) {
-  if (!confirm('恢复该备份将覆盖当前全部数据，确定继续？')) return
-  try {
-    await restoreFromBackup(name)
-    backupsOpen.value = false
-    showToast('已从备份恢复')
-  } catch (e) {
-    showToast('恢复失败：' + e.message)
-  }
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 // ===== CSV 导入债务总账本（M6） =====
@@ -472,29 +485,7 @@ function saveSettingsForm() {
   showToast('设置已保存')
 }
 
-// ===== 服务器同步（免注册自动模式） =====
-const srv = state.settings.server
-
-async function onSyncNow() {
-  try {
-    await autoSync()
-    showToast('同步完成')
-  } catch (e) {
-    showToast('同步失败：' + errMsg(e))
-  }
-}
-
-function toggleAutoSync() {
-  srv.autoSync = srv.autoSync === false
-}
-
-function lastSyncLabel(iso) {
-  const d = new Date(iso)
-  const pad = n => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
-// ===== 数据管理 =====
+// ===== 导入（JSON 全量覆盖） =====
 async function onImport(e) {
   const file = e.target.files && e.target.files[0]
   if (!file) return
@@ -507,12 +498,6 @@ async function onImport(e) {
   e.target.value = ''
 }
 
-function onReset() {
-  if (!confirm('确定要重置所有数据吗？此操作不可恢复！')) return
-  resetAll()
-  showToast('已重置为初始数据')
-}
-
 async function onForceUpdate() {
   showToast('正在检查更新…')
   await forceUpdate()
@@ -522,29 +507,29 @@ async function onForceUpdate() {
 <style scoped>
 .seg-row {
   display: flex;
-  gap: 8px;
+  gap: 6px;
+  background: var(--chip);
+  border-radius: var(--radius-md);
+  padding: 3px;
 }
 
 .seg-btn {
   flex: 1;
-  border: 1px solid var(--glass-edge);
-  border-radius: 12px;
+  border: none;
+  border-radius: var(--radius-sm);
   padding: 9px 6px;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   font-family: inherit;
   color: var(--muted);
-  background: var(--chip);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  background: transparent;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition: background 0.2s, color 0.2s, box-shadow 0.2s;
 }
 
 .seg-btn.active {
-  color: #fff;
-  background: linear-gradient(135deg, #4f7cff 0%, #7e60f5 100%);
-  border-color: transparent;
-  box-shadow: 0 4px 12px rgba(79, 124, 255, 0.35);
+  color: var(--blue);
+  background: var(--surface);
+  box-shadow: 0 1px 4px rgba(20, 35, 80, 0.08);
 }
 </style>

@@ -3,20 +3,20 @@
     <!-- 还款优化建议（雪崩法） -->
     <div class="card">
       <div class="section-title">
-        <span>💡 还款优化</span>
+        <span>还款优化</span>
         <button class="btn-link" @click="optOpen = !optOpen">
           {{ optOpen ? '收起优先序' : '查看优先序' }}
         </button>
       </div>
-      <div class="item-name">{{ suggestion.modeText }}</div>
-      <div class="item-meta" style="margin-top: 4px">{{ suggestion.reason }}</div>
-      <div class="item-meta" style="margin-top: 4px">
+      <div class="item-name" style="font-size: 16px; line-height: 1.5">{{ suggestion.modeText }}</div>
+      <div class="item-meta" style="margin-top: 6px">{{ suggestion.reason }}</div>
+      <div class="item-meta" style="margin-top: 2px">
         本月结余 {{ fmt(suggestion.surplus) }}（收入 {{ fmt(suggestion.income) }} − 硬性支出 {{ fmt(suggestion.hardExpense) }}）
       </div>
       <button
         v-if="suggestion.mode === 'prepay' && suggestion.debt"
         class="btn btn-primary"
-        style="margin-top: 10px"
+        style="margin-top: 12px"
         @click="acceptSuggestion"
       >
         执行：提前还款【{{ suggestion.debt.name }}】{{ fmt(suggestion.amount) }}
@@ -25,11 +25,14 @@
         <div v-for="d in ranked" :key="d.id" class="item" style="margin-bottom: 6px">
           <div class="item-head">
             <div class="item-main">
-              <div class="item-name">#{{ d._rank }} {{ d.name }}</div>
+              <div class="item-name">
+                <span class="rank-badge">{{ d._rank }}</span>
+                {{ d.name }}
+              </div>
               <div class="item-meta">到期还本月 {{ d._bullet }}</div>
             </div>
             <div style="text-align: right; flex: none">
-              <div class="item-value">年化 {{ (d._annual * 100).toFixed(1) }}%</div>
+              <div class="item-value" style="font-size: 13px">年化 {{ (d._annual * 100).toFixed(1) }}%</div>
               <div class="item-meta">剩 {{ fmt(d.principal) }}</div>
             </div>
           </div>
@@ -38,18 +41,25 @@
     </div>
 
     <div class="section-title">
-      <span>
+      <span style="display: flex; align-items: center; gap: 6px">
         所有债务
-        <select v-model="sortMode" style="font-size: 12px; margin-left: 6px">
+        <select v-model="sortMode" style="font-size: 12px; padding: 3px 24px 3px 8px; border-radius: 8px; background-color: var(--chip); border: none; color: var(--text-soft)">
           <option value="small">小额优先</option>
           <option value="priority">优化优先序</option>
         </select>
       </span>
-      <button class="btn-link" @click="openDebt()">+ 添加</button>
+      <button class="btn-link" @click="openDebt()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: -2px"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        添加
+      </button>
     </div>
 
     <div v-if="sortedDebts.length === 0" class="empty">
-      <div class="empty-icon">🎉</div>
+      <div class="empty-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="1" y="4" width="22" height="16" rx="3"/><line x1="1" y1="10" x2="23" y2="10"/><line x1="6" y1="15" x2="10" y2="15"/>
+        </svg>
+      </div>
       <div>还没有债务记录</div>
     </div>
 
@@ -61,7 +71,11 @@
     >
       <div class="item-head">
         <div class="item-main">
-          <div class="item-icon">{{ typeIcon(d.type) }}</div>
+          <div class="item-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="1" y="4" width="22" height="16" rx="3"/><line x1="1" y1="10" x2="23" y2="10"/>
+            </svg>
+          </div>
           <div style="min-width: 0">
             <div class="item-name">{{ d.name }}</div>
             <div class="item-meta">
@@ -85,10 +99,10 @@
         <template v-else>
           已还 {{ paidPercent(d) }}%（编辑债务填写「原始总本金」后显示真实进度）
         </template>
-        <span v-if="reconcileWarn(d)" style="color: #f59e0b"> · ⚠ 账实不符{{ reconcileWarn(d) }}</span>
+        <span v-if="reconcileWarn(d)" class="orange"> · 账实不符{{ reconcileWarn(d) }}</span>
       </div>
       <div v-if="d.note" class="item-meta">{{ d.note }}</div>
-      <button class="btn btn-secondary" style="margin-top: 10px" @click.stop="openPrepay(d)">
+      <button class="btn btn-secondary" style="margin-top: 10px; padding: 10px; font-size: 13px" @click.stop="openPrepay(d)">
         提前还款
       </button>
     </div>

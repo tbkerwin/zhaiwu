@@ -1,6 +1,7 @@
 <template>
   <div v-if="open" class="modal-mask" @click.self="$emit('close')">
     <div class="modal-sheet">
+      <div class="modal-grab"></div>
       <div class="modal-head">
         <button class="modal-btn" @click="$emit('close')">取消</button>
         <div class="modal-title">{{ title }}</div>

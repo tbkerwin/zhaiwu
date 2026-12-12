@@ -1,8 +1,9 @@
 // ============================================
 // 个人财务管家同步服务器
-// Fastify + better-sqlite3，JWT 鉴权
-// 环境变量：PORT（默认 3000）、JWT_SECRET（必填）、DATA_DIR（默认 server/data）
-// 启动：JWT_SECRET=xxx node src/index.js
+// Fastify + MySQL（多账户），JWT 鉴权
+// 环境变量：PORT（默认 3000）、JWT_SECRET（必填）、
+//           DB_HOST / DB_PORT / DB_USER / DB_PASS / DB_NAME
+// 启动：JWT_SECRET=xxx DB_USER=... DB_PASS=... node src/index.js
 // ============================================
 
 import Fastify from 'fastify'
@@ -41,8 +42,16 @@ app.post('/api/register', registerHandler(db))
 app.post('/api/login', loginHandler(db))
 app.post('/api/sync', { preHandler: [app.auth] }, syncHandler(db))
 
+// 启动前先验证数据库连通性（db.js 建表失败会直接抛出）
+try {
+  await db.query('SELECT 1')
+} catch (e) {
+  console.error('MySQL 连接失败：', e.message, '（检查 .env 中 DB_HOST/DB_USER/DB_PASS/DB_NAME）')
+  process.exit(1)
+}
+
 app.listen({ host: '0.0.0.0', port: PORT })
-  .then(() => console.log(`同步服务器已启动：0.0.0.0:${PORT}`))
+  .then(() => console.log(`同步服务器已启动：0.0.0.0:${PORT}（数据库 ${process.env.DB_NAME || 'zhaiwu'}）`))
   .catch(err => {
     console.error('启动失败：', err)
     process.exit(1)

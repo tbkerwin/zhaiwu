@@ -2,7 +2,7 @@
 
 > 本手册面向执行部署的 AI 助手（Trae）或运维人员。按顺序逐步执行即可完成部署。
 > 服务器：香港 Linux 云服务器，无域名，采用「上传压缩包」方式部署。
-> 架构：Node.js 22+ + Fastify + SQLite（文件数据库，零外部依赖）。
+> 架构：Node.js 22+ + Fastify + **MySQL**（宝塔面板自带 MySQL 环境），多账户（登录区分）。
 
 ---
 
@@ -66,14 +66,21 @@ unzip -o /tmp/zhaiwu-server.zip
 # 也可在宝塔文件管理里直接解压 zip 到 /opt/zhaiwu-server
 ```
 
-### 3.3 安装依赖
+### 3.3 创建 MySQL 数据库（宝塔面板）
+
+- 宝塔 → 数据库 → 添加数据库
+  - 数据库名：`zhaiwu`
+  - 用户名：`zhaiwu`
+  - 密码：自定（下文记为 `<DB_PASS>`）
+  - 字符集：`utf8mb4`
+- 数据表（users / rows）由服务端首次启动时自动创建，无需手动导入 SQL
+
+### 3.4 安装依赖
 
 ```bash
 cd /opt/zhaiwu-server
-npm ci --omit=dev    # 严格按 package-lock.json 安装生产依赖
+npm ci --omit=dev    # 严格按 package-lock.json 安装生产依赖（含 mysql2）
 ```
-
-> 本服务无任何原生编译依赖（SQLite 用 Node 22+ 内置 node:sqlite），安装即成。
 
 ---
 
@@ -84,7 +91,11 @@ cd /opt/zhaiwu-server
 # 生成随机 JWT 密钥并写入 .env（只需生成一次，勿泄露）
 echo "JWT_SECRET=$(head -c 32 /dev/urandom | base64)" > .env
 echo "PORT=3000" >> .env
-echo "DATA_DIR=/opt/zhaiwu-server/data" >> .env
+echo "DB_HOST=127.0.0.1" >> .env
+echo "DB_PORT=3306" >> .env
+echo "DB_NAME=zhaiwu" >> .env
+echo "DB_USER=zhaiwu" >> .env
+echo "DB_PASS=<DB_PASS>" >> .env    # 替换为 §3.3 设置的数据库密码
 chmod 600 .env
 ```
 
@@ -160,9 +171,16 @@ curl -X POST http://<SERVER_IP>:3000/api/sync \
 # 期望：{"serverTime":17...,"applied":0,"rows":[]}
 ```
 
-**App 端配置**：在 App「我的 → 服务器同步」里填服务器地址 `http://<SERVER_IP>:3000` 与注册的用户名密码。
+**App 端配置**：在 App「我的 → 数据备份与同步」里填服务器地址 `http://<SERVER_IP>:3000` 与用户名密码登录（多账户，各账号数据独立）。
 
-> ⚠️ 当前无域名走 HTTP 明文：token 与数据在公网裸传。单人记账风险可接受，但建议尽早按 §9 绑域名上 HTTPS。
+**导入初始账本到指定账号**（在开发机执行，账号不存在会自动创建）：
+
+```powershell
+node server/scripts/seed-server.mjs http://<SERVER_IP>:3000
+# 当前配置：账号 kerwin / 密码 kerwin20，写入种子债务数据（12 笔债务 + 3 卡 + 1 应收 + 设置）
+```
+
+> ⚠️ 当前无域名走 HTTP 明文：token 与数据在公网裸传。记账数据风险可接受，但建议尽早按 §9 绑域名上 HTTPS。
 
 ---
 
@@ -183,12 +201,12 @@ systemctl status zhaiwu --no-pager
 
 > 更新不会动 `data/` 目录（数据库）与 `.env`（密钥）。
 
-### 8.2 数据备份（建议加 cron 每日一次）
+### 8.2 数据备份（MySQL，建议加 cron 每日一次）
 
 ```bash
 crontab -e
-# 添加一行（每天 03:00 备份到 /opt/backups，保留目录自建）：
-0 3 * * * mkdir -p /opt/backups && cp /opt/zhaiwu-server/data/finance.db /opt/backups/finance_$(date +\%Y\%m\%d).db
+# 添加一行（每天 03:00 备份数据库到 /opt/backups）：
+0 3 * * * mkdir -p /opt/backups && mysqldump -uzhaiwu -p'<DB_PASS>' zhaiwu | gzip > /opt/backups/zhaiwu_$(date +\%Y\%m\%d).sql.gz
 ```
 
 ### 8.3 日志与排查
@@ -226,12 +244,12 @@ sudo systemctl restart caddy
 | 现象 | 原因与处理 |
 |------|-----------|
 | `systemctl status` 显示 failed | `journalctl -u zhaiwu -n 50` 看报错；常见：Node 路径不对（改 ExecStart）、`.env` 缺 JWT_SECRET |
+| 启动日志输出「MySQL 连接失败」 | 检查 `.env` 的 DB_HOST/DB_USER/DB_PASS/DB_NAME；宝塔数据库是否已创建；`mysql -uzhaiwu -p zhaiwu` 手动验证 |
 | 启动报 `EADDRINUSE` | 3000 端口被占用：`ss -tlnp \| grep 3000` 找到进程，或改 `.env` 的 PORT |
 | curl health 不通 | 安全组未放行 3000；服务器防火墙；服务未 running |
 | 注册返回 409 | 用户名已存在，换用户名或直接登录 |
 | sync 返回 401 | token 过期/未带 Bearer 头；重新登录获取 |
 | npm ci 报 node 版本不满足 | `node -v` 必须 ≥ 22，按 §3.1 升级 |
-| 数据库损坏（极少） | 停服务，用 /opt/backups 最新 .db 覆盖 data/finance.db，重启 |
 
 ---
 

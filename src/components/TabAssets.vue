@@ -24,7 +24,7 @@
         <div v-for="d in pressure.dims" :key="d.key" class="pressure-dim">
           <div class="item-head">
             <div class="item-name">{{ d.label }}（权重 {{ d.weight }}%）</div>
-            <div class="item-value">{{ d.score }} 分</div>
+            <div class="item-value" style="font-size: 14px">{{ d.score }} 分</div>
           </div>
           <div class="item-meta">{{ d.value }}</div>
         </div>
@@ -40,11 +40,11 @@
       </div>
       <div class="card-row">
         <span class="row-label">借出未收（应收）</span>
-        <span class="row-value" style="color: #f59e0b">{{ fmt(assetTotals.receivableSum) }}</span>
+        <span class="row-value orange">{{ fmt(assetTotals.receivableSum) }}</span>
       </div>
       <div class="card-row">
         <span class="row-label">总负债（在还债务）</span>
-        <span class="row-value" style="color: #ff3b30">{{ fmt(totals.debt) }}</span>
+        <span class="row-value red">{{ fmt(totals.debt) }}</span>
       </div>
       <div class="card-row">
         <span class="row-label">待出账欠款（信用卡余额卡）</span>
@@ -52,7 +52,7 @@
       </div>
       <div class="card-row">
         <span class="row-label">净资产（含应收）</span>
-        <span class="row-value" :style="{ color: assetTotals.netAsset >= 0 ? '#34c759' : '#ff3b30' }">
+        <span class="row-value" :class="assetTotals.netAsset >= 0 ? 'green' : 'red'">
           {{ fmt(assetTotals.netAsset) }}
         </span>
       </div>
@@ -61,18 +61,29 @@
     <!-- 银行卡 -->
     <div class="section-title" style="margin-top: 4px">
       <span>银行卡</span>
-      <button class="btn-link" @click="openCardForm()">+ 添加</button>
+      <button class="btn-link" @click="openCardForm()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: -2px"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        添加
+      </button>
     </div>
 
     <div v-if="cards.length === 0" class="empty">
-      <div class="empty-icon">🏦</div>
+      <div class="empty-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="1" y="4" width="22" height="16" rx="3"/><line x1="1" y1="10" x2="23" y2="10"/>
+        </svg>
+      </div>
       <div>还没有添加银行卡</div>
     </div>
 
     <div v-for="c in cards" :key="c.id" class="item" style="margin-bottom: 10px">
       <div class="item-head">
         <div class="item-main">
-          <div class="item-icon">{{ c.type === 'credit' ? '💳' : '🏦' }}</div>
+          <div class="item-icon" :style="c.type === 'credit' ? 'background: rgba(242,72,61,0.08); color: var(--red)' : ''">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="1" y="4" width="22" height="16" rx="3"/><line x1="1" y1="10" x2="23" y2="10"/>
+            </svg>
+          </div>
           <div style="min-width: 0">
             <div class="item-name">{{ c.name }}</div>
             <div class="item-meta">
@@ -81,13 +92,13 @@
           </div>
         </div>
         <div style="text-align: right; flex: none">
-          <div class="item-value" :style="{ color: (c.balance || 0) < 0 ? '#ff3b30' : '' }">
+          <div class="item-value" :class="(c.balance || 0) < 0 ? 'red' : ''">
             {{ fmt(c.balance) }}
           </div>
-          <div style="margin-top: 4px">
+          <div style="margin-top: 4px; display: flex; gap: 4px; justify-content: flex-end">
             <button class="btn-link" @click.stop="openAdjust(c)">校正</button>
             <button class="btn-link" @click.stop="openCardForm(c)">编辑</button>
-            <button class="btn-link" style="color: #ff3b30" @click.stop="removeCard(c)">删除</button>
+            <button class="btn-link red" @click.stop="removeCard(c)">删除</button>
           </div>
         </div>
       </div>
@@ -97,7 +108,10 @@
     <!-- 借出款 -->
     <div class="section-title" style="margin-top: 4px">
       <span>借出款</span>
-      <button class="btn-link" @click="openRecForm()">+ 添加</button>
+      <button class="btn-link" @click="openRecForm()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: -2px"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        添加
+      </button>
     </div>
 
     <div v-if="receivables.length === 0" class="muted" style="padding: 0 4px">暂无借出款</div>
@@ -105,18 +119,22 @@
     <div v-for="r in receivables" :key="r.id" class="item" style="margin-bottom: 10px">
       <div class="item-head">
         <div class="item-main">
-          <div class="item-icon">🤝</div>
+          <div class="item-icon" style="background: rgba(245,157,35,0.08); color: var(--orange)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+            </svg>
+          </div>
           <div style="min-width: 0">
             <div class="item-name">{{ r.name }}</div>
             <div class="item-meta">总借出 {{ fmt(r.principal) }} · 已收回 {{ fmt((r.principal || 0) - (r.outstanding || 0)) }}</div>
           </div>
         </div>
         <div style="text-align: right; flex: none">
-          <div class="item-value" style="color: #f59e0b">{{ fmt(r.outstanding) }}</div>
-          <div class="item-meta">
+          <div class="item-value orange">{{ fmt(r.outstanding) }}</div>
+          <div class="item-meta" style="display: flex; gap: 4px; justify-content: flex-end">
             未还 ·
             <button class="btn-link" @click.stop="openRecForm(r)">编辑</button>
-            <button class="btn-link" style="color: #ff3b30" @click.stop="removeRec(r)">删除</button>
+            <button class="btn-link red" @click.stop="removeRec(r)">删除</button>
           </div>
         </div>
       </div>
@@ -373,11 +391,13 @@ function removeRec(rec) {
   padding: 8px 0;
 }
 .pressure-score {
-  font-size: 44px;
-  font-weight: 700;
+  font-size: 48px;
+  font-weight: 800;
   line-height: 1;
   min-width: 72px;
   text-align: center;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -1px;
 }
 .pressure-meta {
   flex: 1;
@@ -390,32 +410,32 @@ function removeRec(rec) {
 }
 .pressure-bar {
   position: relative;
-  height: 12px;
-  border-radius: 999px;
+  height: 10px;
+  border-radius: 5px;
   overflow: hidden;
-  background: #e5e7eb;
+  background: var(--chip);
 }
 .pressure-zones {
   position: absolute;
   inset: 0;
   display: flex;
-  opacity: 0.35;
+  opacity: 0.25;
 }
-.pressure-zones div:nth-child(1) { background: #34c759; }
-.pressure-zones div:nth-child(2) { background: #f59e0b; }
-.pressure-zones div:nth-child(3) { background: #ff3b30; }
+.pressure-zones div:nth-child(1) { background: var(--green); border-radius: 5px 0 0 5px; }
+.pressure-zones div:nth-child(2) { background: var(--orange); }
+.pressure-zones div:nth-child(3) { background: var(--red); border-radius: 0 5px 5px 0; }
 .pressure-fill {
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
-  border-radius: 999px;
-  opacity: 0.9;
-  transition: width 0.2s ease;
+  border-radius: 5px;
+  opacity: 0.85;
+  transition: width 0.4s ease;
 }
 .pressure-dims {
   margin-top: 12px;
-  border-top: 1px solid rgba(128, 128, 128, 0.2);
+  border-top: 1px solid var(--line);
   padding-top: 10px;
 }
 .pressure-dim {

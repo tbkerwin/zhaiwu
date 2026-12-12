@@ -1,14 +1,14 @@
 <template>
   <div class="page">
     <!-- 今日工资/自动扣款待确认（M5） -->
-    <div v-if="todayRules.length > 0" class="card" style="border: 1px solid #f59e0b">
-      <div class="section-title">💰 今日定时记账（{{ todayRules.length }} 条）</div>
+    <div v-if="todayRules.length > 0" class="card" style="border-left: 3px solid var(--orange)">
+      <div class="section-title">今日定时记账（{{ todayRules.length }} 条）</div>
       <div v-for="r in todayRules" :key="r.autoSource" class="item-head" style="margin-bottom: 8px">
         <div class="item-main">
           <div class="item-name">{{ r.name }}（{{ r.kind === 'salary' ? '收入' : '扣款' }}）</div>
           <div class="item-meta">到账/扣款卡：{{ cardName(r.cardId) }}</div>
         </div>
-        <button class="btn btn-secondary" style="flex: none" @click="quickAutoRecord(r)">
+        <button class="btn btn-secondary" style="flex: none; width: auto; padding: 8px 14px; font-size: 13px; margin-bottom: 0" @click="quickAutoRecord(r)">
           {{ r.kind === 'salary' ? '+' : '-' }}{{ fmt(r.amount) }} 记入账本
         </button>
       </div>
@@ -16,14 +16,14 @@
     </div>
 
     <!-- 今日到期还款提醒（M4 联动） -->
-    <div v-if="dueDebts.length > 0" class="card" style="border: 1px solid #f59e0b">
-      <div class="section-title">⏰ 今日到期还款（{{ dueDebts.length }} 笔）</div>
+    <div v-if="dueDebts.length > 0" class="card" style="border-left: 3px solid var(--orange)">
+      <div class="section-title">今日到期还款（{{ dueDebts.length }} 笔）</div>
       <div v-for="d in dueDebts" :key="d.id" class="item-head" style="margin-bottom: 8px">
         <div class="item-main">
           <div class="item-name">{{ d.name }}</div>
           <div class="item-meta">剩 {{ fmt(d.principal) }}</div>
         </div>
-        <button class="btn btn-secondary" style="flex: none" @click="quickRecord(d)">
+        <button class="btn btn-secondary" style="flex: none; width: auto; padding: 8px 14px; font-size: 13px; margin-bottom: 0" @click="quickRecord(d)">
           记入账本 {{ fmt(dueAmount(d)) }}
         </button>
       </div>
@@ -33,17 +33,21 @@
     <!-- 当月收支汇总 + 月份切换 -->
     <div class="card">
       <div class="section-title">
-        <button class="btn-link" @click="shiftMonth(-1)">‹</button>
+        <button class="btn-link" style="font-size: 18px; padding: 2px 8px" @click="shiftMonth(-1)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
         <span>{{ monthLabel }} 收支</span>
-        <button class="btn-link" @click="shiftMonth(1)">›</button>
+        <button class="btn-link" style="font-size: 18px; padding: 2px 8px" @click="shiftMonth(1)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </button>
       </div>
       <div class="card-row">
         <span class="row-label">收入</span>
-        <span class="row-value" style="color: #34c759">{{ fmt(summary.income) }}</span>
+        <span class="row-value green">{{ fmt(summary.income) }}</span>
       </div>
       <div class="card-row">
         <span class="row-label">支出</span>
-        <span class="row-value" style="color: #ff3b30">{{ fmt(summary.expense) }}</span>
+        <span class="row-value red">{{ fmt(summary.expense) }}</span>
       </div>
       <div class="card-row">
         <span class="row-label">结余</span>
@@ -55,13 +59,14 @@
     </div>
 
     <!-- 记一笔 -->
-    <div class="card">
-      <button class="btn btn-primary" @click="openForm()">＋ 记一笔</button>
-    </div>
+    <button class="btn btn-primary" style="margin-bottom: 14px" @click="openForm()">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      记一笔
+    </button>
 
     <!-- 账目列表（按日分组） -->
     <div v-for="g in groupedEntries" :key="g.date" class="card">
-      <div class="section-title">{{ g.date }}</div>
+      <div class="section-title" style="font-size: 13px; color: var(--muted); font-weight: 600">{{ g.date }}</div>
       <div
         v-for="e in g.items"
         :key="e.id"
@@ -70,7 +75,10 @@
       >
         <div class="item-head">
           <div class="item-main">
-            <div class="item-name">{{ typeBadge(e) }} {{ e.category }}</div>
+            <div class="item-name">
+              <span class="type-dot" :class="'type-' + e.type"></span>
+              {{ e.category }}
+            </div>
             <div class="item-meta">
               {{ e.time }} · {{ cardName(e.cardId) }}
               <template v-if="e.toCardId"> → {{ cardName(e.toCardId) }}</template>
@@ -80,12 +88,12 @@
             <div v-if="e.note" class="item-meta">{{ e.note }}</div>
           </div>
           <div style="text-align: right; flex: none">
-            <div class="item-value" :style="{ color: amountColor(e) }">
+            <div class="item-value" :class="amountColor(e)">
               {{ amountSign(e) }}{{ fmt(e.amount) }}
             </div>
-            <div style="margin-top: 4px">
+            <div style="margin-top: 4px; display: flex; gap: 4px; justify-content: flex-end">
               <button class="btn-link" @click.stop="openForm(e)">编辑</button>
-              <button class="btn-link" style="color: #ff3b30" @click.stop="removeEntry(e)">删除</button>
+              <button class="btn-link red" @click.stop="removeEntry(e)">删除</button>
             </div>
           </div>
         </div>
@@ -93,7 +101,11 @@
     </div>
 
     <div v-if="entries.length === 0" class="empty">
-      <div class="empty-icon">📒</div>
+      <div class="empty-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>
+        </svg>
+      </div>
       <div>本月暂无账目，点击「记一笔」开始</div>
     </div>
 
@@ -347,9 +359,9 @@ function amountSign(e) {
   return e.receivableType === 'collect' ? '+' : ''
 }
 function amountColor(e) {
-  if (e.type === 'income') return '#34c759'
-  if (e.type === 'expense') return '#ff3b30'
-  return 'var(--text, inherit)'
+  if (e.type === 'income') return 'green'
+  if (e.type === 'expense') return 'red'
+  return ''
 }
 
 const categoryOptions = computed(() =>

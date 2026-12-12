@@ -9,23 +9,6 @@
 import { withTransaction, SYNC_TABLES } from './db.js'
 
 export function syncHandler(db) {
-  const getRow = db.prepare(
-    'SELECT updated_at FROM rows WHERE user_id = ? AND table_name = ? AND row_id = ?'
-  )
-  const insert = db.prepare(`
-    INSERT INTO rows (user_id, table_name, row_id, data, updated_at, deleted)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `)
-  const update = db.prepare(`
-    UPDATE rows SET data = ?, updated_at = ?, deleted = ?
-    WHERE user_id = ? AND table_name = ? AND row_id = ?
-  `)
-  const pull = db.prepare(
-    `SELECT table_name, row_id, data, updated_at, deleted
-     FROM rows WHERE user_id = ? AND updated_at > ?
-     ORDER BY updated_at ASC`
-  )
-
   return async (req, reply) => {
     const uid = req.user.uid
     const body = req.body || {}
@@ -33,7 +16,7 @@ export function syncHandler(db) {
     const since = Number(body.since) || 0
 
     let applied = 0
-    withTransaction(() => {
+    await withTransaction(async (conn) => {
       for (const c of changes) {
         if (!SYNC_TABLES.includes(c.table)) continue
         if (!c.id || !Number.isFinite(Number(c.updatedAt))) continue
@@ -41,25 +24,38 @@ export function syncHandler(db) {
         const updatedAt = Math.floor(Number(c.updatedAt))
         const data = JSON.stringify(c.data ?? null)
         const deleted = c.deleted ? 1 : 0
-        const existing = getRow.get(uid, c.table, id)
-        if (existing) {
-          if (updatedAt > Number(existing.updated_at)) {
-            update.run(data, updatedAt, deleted, uid, c.table, id)
+        const [existing] = await conn.execute(
+          'SELECT updated_at FROM `rows` WHERE user_id = ? AND table_name = ? AND row_id = ? LIMIT 1',
+          [uid, c.table, id]
+        )
+        if (existing.length) {
+          if (updatedAt > Number(existing[0].updated_at)) {
+            await conn.execute(
+              'UPDATE `rows` SET data = ?, updated_at = ?, deleted = ? WHERE user_id = ? AND table_name = ? AND row_id = ?',
+              [data, updatedAt, deleted, uid, c.table, id]
+            )
             applied++
           }
         } else {
-          insert.run(uid, c.table, id, data, updatedAt, deleted)
+          await conn.execute(
+            'INSERT INTO `rows` (user_id, table_name, row_id, data, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?)',
+            [uid, c.table, id, data, updatedAt, deleted]
+          )
           applied++
         }
       }
     })
 
     const serverTime = Date.now()
-    const rows = pull.all(uid, since).map(r => ({
+    const [raw] = await db.execute(
+      'SELECT table_name, row_id, data, updated_at, deleted FROM `rows` WHERE user_id = ? AND updated_at > ? ORDER BY updated_at ASC',
+      [uid, since]
+    )
+    const rows = raw.map(r => ({
       table: r.table_name,
       id: r.row_id,
       data: JSON.parse(r.data),
-      updatedAt: r.updated_at,
+      updatedAt: Number(r.updated_at),
       deleted: !!r.deleted
     }))
 

@@ -11,8 +11,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const BASE = (process.argv[2] || 'http://156.233.228.231:3000').replace(/\/+$/, '')
-const USER = 'zhaiwu'
-const PASS = 'zhaiwu2026sync'
+const USER = 'kerwin'
+const PASS = 'kerwin20'
 
 const seedPath = join(dirname(fileURLToPath(import.meta.url)), '../../src-tauri/seed/seed-2026-12-12.json')
 const seed = JSON.parse(readFileSync(seedPath, 'utf8'))

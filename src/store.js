@@ -118,8 +118,8 @@ export async function initStore() {
   syncQueue = (state.settings.server.queue || []).slice()
   rowSnapshot = snapshotTables()
   const srv = state.settings.server
-  if (srv.autoSync !== false) {
-    setTimeout(() => autoSync().catch(e => console.error('自动同步失败：', errMsg(e))), 1500)
+  if (srv.token && srv.autoSync !== false) {
+    setTimeout(() => syncNow().catch(e => console.error('自动同步失败：', errMsg(e))), 1500)
   }
   // M5：消费通知确认结果 + 下发当日规则（仅 Tauri 环境）
   if (isTauri) {
@@ -943,13 +943,13 @@ export async function syncNow() {
   }
 }
 
-/** 自动同步：队列非空时 3 秒防抖触发（含自动登录） */
+/** 自动同步：队列非空且已登录时 3 秒防抖触发 */
 function scheduleAutoSync() {
   const srv = state.settings.server
-  if (!srv || srv.autoSync === false || syncQueue.length === 0) return
+  if (!srv || !srv.token || srv.autoSync === false || syncQueue.length === 0) return
   clearTimeout(autoSyncTimer)
   autoSyncTimer = setTimeout(() => {
-    autoSync().catch(e => console.error('自动同步失败：', errMsg(e)))
+    syncNow().catch(e => console.error('自动同步失败：', errMsg(e)))
   }, 3000)
 }
 
@@ -959,10 +959,10 @@ function normalizeServerUrl(url) {
   return u
 }
 
-function applyServerAuth(url, token) {
+function applyServerAuth(url, username, token) {
   const srv = state.settings.server
   srv.url = url
-  srv.username = SYNC_USERNAME
+  srv.username = username
   srv.token = token
   srv.boundUrl = url
   srv.lastSync = null
@@ -970,35 +970,34 @@ function applyServerAuth(url, token) {
   rowSnapshot = snapshotTables()
 }
 
-// 免注册单用户模式：账号内置，首次自动注册，之后自动登录
-const SYNC_USERNAME = 'zhaiwu'
-const SYNC_PASSWORD = 'zhaiwu2026sync'
-
-/** 确保 token 可用：无 token / 服务器地址变更时自动登录（账号不存在则先注册） */
-async function ensureSyncAuth() {
-  const srv = state.settings.server
-  const base = normalizeServerUrl(srv.url)
-  if (!base) throw new Error('未配置服务器地址')
-  if (srv.token && srv.boundUrl === base) return
-  try {
-    const res = await serverPost(base + '/api/login', { username: SYNC_USERNAME, password: SYNC_PASSWORD })
-    applyServerAuth(base, res.token)
-  } catch (e) {
-    try {
-      const reg = await serverPost(base + '/api/register', { username: SYNC_USERNAME, password: SYNC_PASSWORD })
-      applyServerAuth(base, reg.token)
-    } catch (e2) {
-      // 账号已存在（409）等场景，再试一次登录
-      const res = await serverPost(base + '/api/login', { username: SYNC_USERNAME, password: SYNC_PASSWORD })
-      applyServerAuth(base, res.token)
-    }
-  }
+/** 登录（多账户模式：以登录账号区分数据） */
+export async function serverLogin(url, username, password) {
+  const base = normalizeServerUrl(url)
+  if (!base) throw new Error('请填写服务器地址')
+  if (!username || !username.trim()) throw new Error('请填写用户名')
+  const res = await serverPost(base + '/api/login', { username: username.trim(), password })
+  applyServerAuth(base, username.trim(), res.token)
+  return res
 }
 
-/** 自动同步入口：自动登录 + 推拉（UI「立即同步」按钮也走这里） */
-export async function autoSync() {
-  await ensureSyncAuth()
-  await syncNow()
+/** 注册新账号并登录（账号写入服务器数据库） */
+export async function serverRegister(url, username, password) {
+  const base = normalizeServerUrl(url)
+  if (!base) throw new Error('请填写服务器地址')
+  if (!username || !username.trim()) throw new Error('请填写用户名')
+  const res = await serverPost(base + '/api/register', { username: username.trim(), password })
+  applyServerAuth(base, username.trim(), res.token)
+  return res
+}
+
+/** 退出登录：清空 token，保留本机数据 */
+export function serverLogout() {
+  const srv = state.settings.server
+  srv.token = ''
+  srv.username = ''
+  srv.boundUrl = ''
+  srv.lastSync = null
+  srv.since = 0
 }
 
 /** 兼容插件层抛出的非 Error 异常（Tauri invoke 拒绝时可能为字符串） */
