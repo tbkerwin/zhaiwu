@@ -452,7 +452,7 @@ zhaiwu-main/
 │   ├── Cargo.toml
 │   └── tauri.conf.json
 ├── gen/android/                # cargo tauri android init 生成
-└── seed/债务组成分析_2026-12-12.json   # 种子数据（由 CSV 转换）
+└── seed/seed-*.json          # 种子数据（由个人账本转换，含隐私仅存本地，已 gitignore）
 ```
 
 ---
