@@ -25,11 +25,13 @@
         <div v-for="d in ranked" :key="d.id" class="item" style="margin-bottom: 6px">
           <div class="item-head">
             <div class="item-main">
-              <div class="item-name">
-                <span class="rank-badge">{{ d._rank }}</span>
-                {{ d.name }}
+              <div class="item-text">
+                <div class="item-name">
+                  <span class="rank-badge">{{ d._rank }}</span>
+                  {{ d.name }}
+                </div>
+                <div class="item-meta">到期还本月 {{ d._bullet }}</div>
               </div>
-              <div class="item-meta">到期还本月 {{ d._bullet }}</div>
             </div>
             <div style="text-align: right; flex: none">
               <div class="item-value" style="font-size: 13px">年化 {{ (d._annual * 100).toFixed(1) }}%</div>

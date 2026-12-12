@@ -5,8 +5,10 @@
       <div class="section-title">今日定时记账（{{ todayRules.length }} 条）</div>
       <div v-for="r in todayRules" :key="r.autoSource" class="item-head" style="margin-bottom: 8px">
         <div class="item-main">
-          <div class="item-name">{{ r.name }}（{{ r.kind === 'salary' ? '收入' : '扣款' }}）</div>
-          <div class="item-meta">到账/扣款卡：{{ cardName(r.cardId) }}</div>
+          <div class="item-text">
+            <div class="item-name">{{ r.name }}（{{ r.kind === 'salary' ? '收入' : '扣款' }}）</div>
+            <div class="item-meta">到账/扣款卡：{{ cardName(r.cardId) }}</div>
+          </div>
         </div>
         <button class="btn btn-secondary" style="flex: none; width: auto; padding: 8px 14px; font-size: 13px; margin-bottom: 0" @click="quickAutoRecord(r)">
           {{ r.kind === 'salary' ? '+' : '-' }}{{ fmt(r.amount) }} 记入账本
@@ -20,8 +22,10 @@
       <div class="section-title">今日到期还款（{{ dueDebts.length }} 笔）</div>
       <div v-for="d in dueDebts" :key="d.id" class="item-head" style="margin-bottom: 8px">
         <div class="item-main">
-          <div class="item-name">{{ d.name }}</div>
-          <div class="item-meta">剩 {{ fmt(d.principal) }}</div>
+          <div class="item-text">
+            <div class="item-name">{{ d.name }}</div>
+            <div class="item-meta">剩 {{ fmt(d.principal) }}</div>
+          </div>
         </div>
         <button class="btn btn-secondary" style="flex: none; width: auto; padding: 8px 14px; font-size: 13px; margin-bottom: 0" @click="quickRecord(d)">
           记入账本 {{ fmt(dueAmount(d)) }}
@@ -75,17 +79,19 @@
       >
         <div class="item-head">
           <div class="item-main">
-            <div class="item-name">
-              <span class="type-dot" :class="'type-' + e.type"></span>
-              {{ e.category }}
+            <div class="item-text">
+              <div class="item-name">
+                <span class="type-dot" :class="'type-' + e.type"></span>
+                {{ e.category }}
+              </div>
+              <div class="item-meta">
+                {{ e.time }} · {{ cardName(e.cardId) }}
+                <template v-if="e.toCardId"> → {{ cardName(e.toCardId) }}</template>
+                <template v-if="e.debtId"> · 关联【{{ debtName(e.debtId) }}】</template>
+                <template v-if="e.receivableId"> · {{ e.receivableType === 'collect' ? '收回' : '借出' }}【{{ receivableName(e.receivableId) }}】</template>
+              </div>
+              <div v-if="e.note" class="item-meta">{{ e.note }}</div>
             </div>
-            <div class="item-meta">
-              {{ e.time }} · {{ cardName(e.cardId) }}
-              <template v-if="e.toCardId"> → {{ cardName(e.toCardId) }}</template>
-              <template v-if="e.debtId"> · 关联【{{ debtName(e.debtId) }}】</template>
-              <template v-if="e.receivableId"> · {{ e.receivableType === 'collect' ? '收回' : '借出' }}【{{ receivableName(e.receivableId) }}】</template>
-            </div>
-            <div v-if="e.note" class="item-meta">{{ e.note }}</div>
           </div>
           <div style="text-align: right; flex: none">
             <div class="item-value" :class="amountColor(e)">

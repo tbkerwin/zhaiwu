@@ -417,6 +417,12 @@ body::before {
   min-width: 0;
 }
 
+/* item-main 内无图标时的纯文本块：纵向堆叠并占满剩余宽度，防止文字被挤压竖排 */
+.item-text {
+  min-width: 0;
+  flex: 1;
+}
+
 /* 排名徽章 */
 .rank-badge {
   display: inline-flex;

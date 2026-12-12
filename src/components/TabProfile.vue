@@ -34,7 +34,7 @@
           </button>
         </div>
         <button class="btn btn-primary" :disabled="syncStatus.busy" @click="onSyncNow">立即同步</button>
-        <button class="btn btn-secondary" @click="onLogout">退出登录（保留本机数据）</button>
+        <button class="btn btn-secondary" @click="onLogout">退出登录（清空本机数据）</button>
         <div style="border-top: 1px solid var(--line); margin: 14px 0"></div>
       </template>
 
@@ -364,7 +364,7 @@ function toggleAutoSync() {
 }
 
 function onLogout() {
-  if (!confirm('退出后不再自动同步（本机数据保留），确定？')) return
+  if (!confirm('退出将清空本机数据（云端数据保留，重新登录自动拉回），确定？')) return
   serverLogout()
   srvForm.username = ''
   srvForm.password = ''

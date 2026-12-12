@@ -990,7 +990,7 @@ export async function serverRegister(url, username, password) {
   return res
 }
 
-/** 退出登录：清空 token，保留本机数据 */
+/** 退出登录：清空 token 与本机数据（云端数据保留，重新登录自动拉回） */
 export function serverLogout() {
   const srv = state.settings.server
   srv.token = ''
@@ -998,6 +998,15 @@ export function serverLogout() {
   srv.boundUrl = ''
   srv.lastSync = null
   srv.since = 0
+  srv.settingsUpdatedAt = 0
+  srv.queue = []
+  syncQueue = []
+  rowSnapshot = null
+  Object.assign(state, getEmptyData())
+  state.cards = []
+  state.receivables = []
+  state.ledger = { entries: [] }
+  ensureV8Fields()
 }
 
 /** 兼容插件层抛出的非 Error 异常（Tauri invoke 拒绝时可能为字符串） */
