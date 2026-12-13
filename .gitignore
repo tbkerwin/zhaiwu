@@ -28,3 +28,9 @@ server/deploy/_stage/
 
 # 种子数据（含个人真实账本，仅保留本地不入库）
 src-tauri/seed/seed-*.json
+# 构建产物（本地保留，不入库）
+docs/
+
+# Xcode 用户状态
+*.xcuserstate
+xcuserdata/

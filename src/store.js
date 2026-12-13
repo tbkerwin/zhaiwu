@@ -21,11 +21,44 @@ import {
 } from './lib/data'
 import { loadState, saveState, writeAlarmConfig, readPendingActions, exportBackup, listBackups, restoreBackup, serverPost, DEFAULT_SYNC_URL, isTauri } from './lib/api'
 import { applyEntryEffects, genEntryId } from './lib/ledger'
+import { computePressure } from './lib/pressure'
 
 // 同步初始化默认值（空账本；有本地存档或服务器数据后水合覆盖）
 export const state = reactive(getEmptyData())
 
 let hydrated = false
+
+// ============================================
+// iOS 小组件：当月收支 + 压力值，经原生桥写入 App Group
+// ============================================
+
+export function updateWidgetSummary() {
+  if (typeof window === 'undefined' || typeof window.updateWidget !== 'function') return
+  try {
+    const now = new Date()
+    const prefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+    let income = 0
+    let expense = 0
+    for (const e of (state.ledger && state.ledger.entries) || []) {
+      if (!(e.date || '').startsWith(prefix)) continue
+      if (e.type === 'income') income += Number(e.amount) || 0
+      else if (e.type === 'expense') expense += Number(e.amount) || 0
+    }
+    const p = computePressure(state, now)
+    window.updateWidget(JSON.stringify({
+      month: prefix,
+      income,
+      expense,
+      balance: income - expense,
+      pressure: p.score,
+      tier: p.tier,
+      debt: p.debt,
+      updatedAt: Date.now()
+    }))
+  } catch (e) {
+    console.error('更新小组件数据失败：', e)
+  }
+}
 
 // 补全 v8 新增字段（旧数据/种子数据缺失时）
 function ensureV8Fields() {
@@ -114,6 +147,7 @@ export async function initStore() {
     ensureV8Fields()
   }
   hydrated = true
+  updateWidgetSummary()
   // S2：恢复持久化的待同步队列（App 被杀前未推送完的变更不丢），再建行快照
   syncQueue = (state.settings.server.queue || []).slice()
   rowSnapshot = snapshotTables()
@@ -142,6 +176,7 @@ watch(state, () => {
     // 设置变化后同步当日闹钟配置
     publishTodayAlarmConfig().catch(() => {})
     scheduleAutoSync()
+    updateWidgetSummary()
   }, 500)
 }, { deep: true })
 
@@ -918,6 +953,7 @@ export async function syncNow() {
         rowSnapshot = snapshotTables()
       }
       persistQueue()
+      updateWidgetSummary()
       return
     }
     const changes = syncQueue
@@ -935,6 +971,7 @@ export async function syncNow() {
     srv.lastSync = new Date().toISOString()
     rowSnapshot = snapshotTables()
     persistQueue()
+    updateWidgetSummary()
   } catch (e) {
     syncStatus.error = errMsg(e)
     throw e

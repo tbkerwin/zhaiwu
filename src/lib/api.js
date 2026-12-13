@@ -130,5 +130,15 @@ export async function serverPost(url, body, token) {
     const { fetch: tFetch } = await import('@tauri-apps/plugin-http')
     return await parseResponse(await tFetch(url, opts))
   }
+  // iOS WKWebView 打包版（app:// 源）：跨域 fetch 被 CORS 拦截，
+  // 服务器未配 CORS 头，改走原生 HTTP 桥（Swift URLSession）
+  if (typeof window !== 'undefined' && window.__nativeHttp) {
+    const res = await window.__nativeHttp(url, opts)
+    return await parseResponse({
+      ok: res.status >= 200 && res.status < 300,
+      status: res.status,
+      text: () => res.text
+    })
+  }
   return await parseResponse(await fetch(url, opts))
 }
